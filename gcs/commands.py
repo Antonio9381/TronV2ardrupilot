@@ -1,80 +1,72 @@
-"""Every command the LLM (or you) can give the drone, on one page.
+"""Everything Tron can do, on one page: the flying commands, and the things he can look up.
 
-Each command does the same four things:
+    flying      takeoff, move, turn, goto, orbit, hold, land, return_home
+    the drone   get_status, set_speed
+    looking up  find_place (Google Maps), get_weather, web_search     (these never move the drone)
+
+Each flying command does the same four things:
   1. check the safety rules
-  2. send one MAVLink message
+  2. tell the drone what to do
   3. watch telemetry until it has happened
   4. return done / blocked / failed, with a reason
 
+The plumbing these are built from (the radio link, reading telemetry, waiting) is in commands_setup.py.
+
+Flight modes used:  GUIDED for takeoff, move, turn, goto, orbit, hold.  LAND for land.  RTL for return_home.
+
 Try one by hand:  python3 commands.py takeoff 5
 """
-import sys, time
-from pymavlink import mavutil
+import http.client, json, math, sys, time
+import anthropic
+import places
+from commands_setup import *
 
 # ---- limits (the safety rules, all in one place) ----
 MAX_ALT_M = 30          # never climb above this
+MIN_ALT_M = 1.5           # never fly lower than this (landing is the only way down)
+# The real drone's limits are the normal ones. The wide simulator limits only apply when the bridge is started
+# with --sim, and the bridge refuses --sim if what it is connected to is not a simulator.
+SIMULATOR = "--sim" in sys.argv
+MAX_MOVE_M = 2000 if SIMULATOR else 15          # the biggest single "move"
+MAX_FROM_HOME_M = 2000 if SIMULATOR else 90     # never further than this from the take-off point (the drone's own fence is 100 m)
+MAX_SPEED_MS = 5        # the fastest move and goto may fly
+MAX_ORBIT_M = 20        # the biggest orbit radius
 MIN_BATTERY_PCT = 15    # no take-off below this
+WINDY_MS = 8            # gusts above this are too strong for a drone this size (advice only: nothing is blocked)
 
-# ---- connection ----
-# Simulator and field both use this address: MAVProxy feeds it in both cases.
-ADDRESS = "udpin:0.0.0.0:14551"
-drone = None
+flight_start = None     # (time, battery %) at take-off, for "how long have we been up" and "how long is left"
 
 
-def connect(address=ADDRESS):
-    """Open the link and wait until the flight controller answers."""
-    global drone
-    drone = mavutil.mavlink_connection(address)
-    heartbeat()
-    return done("connected")
+def outside_limits(lat, lon, alt_m):
+    """A 'blocked' result if this point breaks a limit above, else None.
+
+    The reason also says what IS allowed, so the LLM never has to do the sums itself.
+    """
+    if not MIN_ALT_M - 0.5 <= alt_m <= MAX_ALT_M + 0.5:        # half a metre of slack: a hover at "30 m" reads 30.02
+        return blocked(f"{alt_m:.0f} m is outside the {MIN_ALT_M}-{MAX_ALT_M} m height limits. "
+                       f"The drone is at {altitude():.0f} m, so it may go up to {MAX_ALT_M} m or down to {MIN_ALT_M} m")
+    home_lat, home_lon = home()
+    from_home = metres_between(home_lat, home_lon, lat, lon)
+    if from_home > MAX_FROM_HOME_M:
+        return blocked(f"that point is {from_home:.0f} m from home, the limit is {MAX_FROM_HOME_M} m. "
+                       f"The furthest allowed in that direction is {furthest_towards(lat, lon, home_lat, home_lon)} m from here")
+    return None
 
 
-# ---- reading telemetry ----
-def read(kind, timeout=3):
-    """Return the newest message of one kind, e.g. 'GLOBAL_POSITION_INT'."""
-    while drone.recv_match(blocking=False):      # throw away anything old
-        pass
-    return drone.recv_match(type=kind, blocking=True, timeout=timeout)
-
-
-def heartbeat():
-    """The flight controller's heartbeat (ignores QGroundControl's and MAVProxy's)."""
-    while True:
-        hb = drone.recv_match(type="HEARTBEAT", blocking=True, timeout=10)
-        if hb is None:
-            raise TimeoutError("no heartbeat from the drone")
-        if hb.autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
-            drone.target_system = hb.get_srcSystem()
-            drone.target_component = hb.get_srcComponent()
-            return hb
-
-
-def mode():
-    return mavutil.mode_string_v10(heartbeat())
-
-
-def armed():
-    return bool(heartbeat().base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
-
-
-def altitude():
-    """Height above the take-off point, in metres."""
-    return read("GLOBAL_POSITION_INT").relative_alt / 1000
-
-
-# ---- results: every command returns one of these ----
-def done(reason):    return {"status": "done", "reason": reason}
-def blocked(reason): return {"status": "blocked", "reason": reason}   # a safety rule said no
-def failed(reason):  return {"status": "failed", "reason": reason}    # it was tried and didn't work
-
-
-def wait_until(condition, timeout):
-    """Keep checking until condition() is true. False if time runs out."""
-    end = time.time() + timeout
-    while time.time() < end:
-        if condition():
-            return True
-    return False
+def furthest_towards(lat, lon, home_lat, home_lon):
+    """How many metres the drone may fly from where it is towards a point before it reaches the distance limit."""
+    def metres(a_lat, a_lon):                       # a point as (north, east) in metres from home
+        return ((a_lat - home_lat) * METRES_PER_DEGREE,
+                (a_lon - home_lon) * METRES_PER_DEGREE * math.cos(math.radians(home_lat)))
+    now_lat, now_lon, _, _ = position()
+    (n0, e0), (n1, e1) = metres(now_lat, now_lon), metres(lat, lon)
+    dn, de = n1 - n0, e1 - e0                       # the line from the drone to the point
+    # where does that line cross the circle of radius MAX_FROM_HOME_M around home?  (a quadratic in the fraction t)
+    a, b, c = dn * dn + de * de, 2 * (n0 * dn + e0 * de), n0 * n0 + e0 * e0 - MAX_FROM_HOME_M ** 2
+    if a == 0 or c >= 0:
+        return 0
+    t = (-b + math.sqrt(b * b - 4 * a * c)) / (2 * a)
+    return max(0, int(t * math.sqrt(a)) - 1)        # a metre inside the limit
 
 
 # ---- the commands ----
@@ -82,68 +74,347 @@ def get_status():
     """Everything the LLM needs to know before it plans."""
     gps = read("GPS_RAW_INT")
     battery = read("SYS_STATUS")
-    return {
+    lat, lon, alt, heading = position()
+    from_home = metres_between(*home(), lat, lon)
+    now = {
         "status": "done",
         "mode": mode(),
         "armed": armed(),
-        "altitude_m": round(altitude(), 1),
+        "altitude_m": round(alt, 1),
+        "heading_deg": round(heading),                          # 0 is north, 90 is east
+        "speed_now_ms": round(speed(), 1),                      # how fast it is moving this second
+        "cruise_speed_ms": get_setting("WP_SPD"),               # how fast move and goto fly
+        "metres_from_home": round(from_home),
+        "room_left_m": round(MAX_FROM_HOME_M - from_home),      # how much further from home it may go
         "battery_pct": battery.battery_remaining,
         "battery_volts": round(battery.voltage_battery / 1000, 1),
         "gps_fix": gps.fix_type >= 3,
         "satellites": gps.satellites_visible,
+        "limits": f"height {MIN_ALT_M} to {MAX_ALT_M} m, one move up to {MAX_MOVE_M} m, up to {MAX_FROM_HOME_M} m from home, "
+                  f"speed 0.5 to {MAX_SPEED_MS} m/s, orbit radius 2 to {MAX_ORBIT_M} m",
     }
+    if armed() and flight_start:
+        minutes = (time.time() - flight_start[0]) / 60
+        used = flight_start[1] - battery.battery_remaining
+        now["minutes_flying"] = round(minutes, 1)
+        if used >= 2:                                           # too early to tell before 2% is used
+            now["minutes_left_estimate"] = round(battery.battery_remaining / (used / minutes))
+    return now
 
 
 def takeoff(alt_m):
     """Arm and climb straight up to alt_m metres."""
+    global flight_start
     now = get_status()
     if alt_m > MAX_ALT_M:                     return blocked(f"{alt_m} m is above the {MAX_ALT_M} m limit")
     if alt_m < 1:                             return blocked("take-off height must be at least 1 m")
     if now["armed"]:                          return blocked("already armed or flying")
     if not now["gps_fix"]:                    return blocked("no GPS fix yet")
-    if now["battery_pct"] < MIN_BATTERY_PCT:  return blocked(f"battery {now['battery_pct']}% is below {MIN_BATTERY_PCT}%")
+    # -1 means the drone does not report a percentage (no battery capacity set): the voltage is all there is to go on
+    if 0 <= now["battery_pct"] < MIN_BATTERY_PCT:  return blocked(f"battery {now['battery_pct']}% is below {MIN_BATTERY_PCT}%")
 
-    drone.set_mode("GUIDED")                  # GUIDED = "accept commands from code"
-    if not wait_until(lambda: mode() == "GUIDED", 5):
+    if not set_mode("GUIDED"):                # GUIDED = "accept commands from code"
         return failed("could not switch to GUIDED")
-
-    drone.arducopter_arm()
-    if not wait_until(armed, 10):
+    if not arm():
         return failed("the drone refused to arm (check the pre-arm messages in QGroundControl)")
 
-    drone.mav.command_long_send(drone.target_system, drone.target_component,
-                                mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, 0, alt_m)
-    if not wait_until(lambda: altitude() > alt_m - 0.5, 60):
+    flight_start = (time.time(), now["battery_pct"])
+    send_takeoff(alt_m)
+    if not wait_until(lambda: altitude() > alt_m - 0.5, 60,
+                      progress=lambda: f"climbing {altitude():.1f} / {alt_m:g} m"):
         return failed(f"only reached {altitude():.1f} m")
+    # Let the drone finish its own take-off (the last half metre) before reporting done.
+    # Until it has, it ignores steering, so the keyboard would feel dead for two or three seconds.
+    for _ in range(10):                       # at most 5 s: done when the height has stopped changing
+        before = altitude()
+        if not wait_until(lambda: False, 0.5) and abs(altitude() - before) < 0.05:
+            break
     return done(f"at {altitude():.1f} m")
 
 
 def hold():
     """Stop and hover in place."""
-    if mode() != "GUIDED":
-        return blocked(f"drone is in {mode()}, the pilot has control")
-    # A velocity target of zero. 3527 means "use only the velocity fields".
-    drone.mav.set_position_target_local_ned_send(
-        0, drone.target_system, drone.target_component,
-        mavutil.mavlink.MAV_FRAME_BODY_NED, 3527,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    refusal = pilot_has_control()
+    if refusal:
+        return refusal
+    stop()
     return done(f"holding at {altitude():.1f} m")
+
+
+def move_target(forward_m, right_m=0, up_m=0):
+    """Where a move from here would end: latitude, longitude, height, and the heading the drone has now."""
+    lat, lon, alt, heading = position()
+    facing = math.radians(heading)
+    north = forward_m * math.cos(facing) - right_m * math.sin(facing)
+    east = forward_m * math.sin(facing) + right_m * math.cos(facing)
+    return (*shifted(lat, lon, north, east), alt + up_m, heading)
+
+
+def move(forward_m, right_m=0, up_m=0):
+    """Move relative to where the drone is facing. Negative numbers mean back, left, down."""
+    if max(abs(forward_m), abs(right_m), abs(up_m)) > MAX_MOVE_M:
+        return blocked(f"one move can be at most {MAX_MOVE_M} m")
+    lat, lon, alt, heading = move_target(forward_m, right_m, up_m)
+    return (pilot_has_control() or outside_limits(lat, lon, alt)
+            or fly_and_wait(lat, lon, alt, heading))                         # keep facing the same way
+
+
+def turn(degrees):
+    """Turn on the spot. Positive is clockwise (right), negative is anticlockwise (left)."""
+    refusal = pilot_has_control()
+    if refusal:
+        return refusal
+    if abs(degrees) > 180:
+        return blocked("one turn can be at most 180 degrees")
+    lat, lon, alt, heading = position()
+    target = (heading + degrees) % 360
+    send_target(lat, lon, alt, target)
+    problem = wait_to_arrive(lambda: abs(turn_between(position()[3], target)), close_enough=3, unit="degrees")
+    return problem or done(f"facing {position()[3]:.0f} degrees")
+
+
+def goto(lat, lon, alt_m):
+    """Fly to a GPS point at a height above the take-off point."""
+    return pilot_has_control() or outside_limits(lat, lon, alt_m) or fly_and_wait(lat, lon, alt_m)
+
+
+def set_speed(metres_per_second):
+    """Change how fast move and goto fly. Safe to call mid-flight: it applies from the next move.
+
+    The drone remembers the speed, even after a restart.
+    """
+    if not 0.5 <= metres_per_second <= MAX_SPEED_MS:
+        return blocked(f"speed must be between 0.5 and {MAX_SPEED_MS} m/s")
+    if not set_setting("WP_SPD", metres_per_second):      # WP_SPD is the drone's own cruise-speed setting
+        return failed("the drone did not accept the new speed")
+    refresh_speed()
+    return done(f"speed set to {metres_per_second:g} m/s")
+
+
+def orbit(radius_m, laps=1, lat=None, lon=None):
+    """Circle a point while facing it, then stop.
+
+    orbit 5                      circles the spot the drone is over now: it backs out 5 m first
+    orbit 5 2 -35.3631 149.1652  circles that GPS point, 2 laps: it flies to the nearest edge of the circle
+    The drone never flies through the centre, so the centre can be a tree or a tower.
+
+    We steer the circle ourselves 10 times a second: fly sideways, keep the nose on the centre,
+    and nudge forwards or backwards to stay radius_m away.
+    """
+    refusal = pilot_has_control()
+    if refusal:
+        return refusal
+    if not 2 <= radius_m <= MAX_ORBIT_M:
+        return blocked(f"orbit radius must be between 2 and {MAX_ORBIT_M} m")
+    if not 1 <= laps <= 5:
+        return blocked("laps must be between 1 and 5")
+    now_lat, now_lon, alt, heading = position()
+    centre = (now_lat, now_lon) if lat is None or lon is None else (lat, lon)
+    furthest = metres_between(*home(), *centre) + radius_m
+    if furthest > MAX_FROM_HOME_M:
+        return blocked(f"that circle would reach {furthest:.0f} m from home, the limit is {MAX_FROM_HOME_M} m")
+
+    # 1. get onto the circle: straight out from the centre (or straight back, if we are sitting on the centre)
+    north = (now_lat - centre[0]) * METRES_PER_DEGREE
+    east = (now_lon - centre[1]) * METRES_PER_DEGREE * math.cos(math.radians(now_lat))
+    out = math.atan2(east, north) if math.hypot(north, east) > 0.5 else math.radians(heading + 180)
+    edge = shifted(*centre, radius_m * math.cos(out), radius_m * math.sin(out))
+    result = fly_and_wait(*edge, alt, heading=(math.degrees(out) + 180) % 360)       # arrive facing the centre
+    if result["status"] != "done":
+        return result
+
+    # 2. fly the circle
+    speed = min(1.5, radius_m / 2)                  # metres per second around the circle
+    to_go = 360 * laps                              # degrees still to travel
+    start = time.time()
+    last_angle = None
+    while to_go > 0:
+        check_cancel()
+        if mode() != "GUIDED" or not armed():
+            return failed(f"pilot took over (mode {mode()})")
+        if time.time() - start > 60 + laps * 2 * math.pi * radius_m / speed * 2:
+            stop()
+            return failed(f"timed out with {to_go:.0f} degrees of the circle left")
+        lat, lon, _, heading = position()
+        north = (centre[0] - lat) * METRES_PER_DEGREE
+        east = (centre[1] - lon) * METRES_PER_DEGREE * math.cos(math.radians(lat))
+        distance = math.hypot(north, east)
+        towards_centre = math.degrees(math.atan2(east, north)) % 360
+        if last_angle is not None:
+            to_go -= abs(turn_between(last_angle, towards_centre))
+        last_angle = towards_centre
+        send_speed(forward_ms=max(-1, min(1, 0.5 * (distance - radius_m))),
+                   right_ms=speed,
+                   up_ms=0,
+                   turn_deg_s=max(-60, min(60, 2 * turn_between(heading, towards_centre))))
+        print(f"\r  orbiting, {max(to_go, 0):.0f} degrees to go  ({time.time() - start:.0f} s)   ", end="", flush=True)
+        time.sleep(0.1)
+    stop()
+    return done(f"finished {laps:g} lap{'s' if laps != 1 else ''} of a {radius_m:g} m circle")
+
+
+def return_home():
+    """Fly back to the take-off point and land there. The drone does this by itself (RTL mode)."""
+    if not armed():
+        return blocked("already on the ground")
+    if not set_mode("RTL"):
+        return failed("could not switch to RTL")
+    home_lat, home_lon = home()
+    def progress():
+        lat, lon, alt, _ = position()
+        return f"{metres_between(lat, lon, home_lat, home_lon):.0f} m from home, {max(alt, 0):.1f} m up"
+    allowed = 240 + 2 * metres_between(*position()[:2], home_lat, home_lon)     # seconds: further away, longer
+    if not wait_until(lambda: not armed(), allowed, progress=progress):
+        return failed(f"still flying after {allowed / 60:.0f} minutes")
+    return done("landed at home and disarmed")
 
 
 def land():
     """Land where it is, then the motors switch off by themselves."""
     if not armed():
         return blocked("already on the ground")
-    drone.set_mode("LAND")
-    if not wait_until(lambda: not armed(), 120):
+    if not set_mode("LAND"):
+        return failed("could not switch to LAND")
+    if not wait_until(lambda: not armed(), 120,
+                      progress=lambda: f"descending, {max(altitude(), 0):.1f} m to go"):
         return failed(f"still armed at {altitude():.1f} m")
     return done("landed and disarmed")
 
 
-# The list the LLM will be given later.
-COMMANDS = {"get_status": get_status, "takeoff": takeoff, "hold": hold, "land": land}
+# ---- looking things up: these never move the drone ----
+def find_place(query, count=1):
+    """Search Google Maps near the drone: "park", "airport", "Smith Street". The Google call itself is in places.py."""
+    lat, lon, _, _ = position()
+    return places.find_place(query, lat, lon, setting("GOOGLE_PLACES_KEY"), count or 1, MAX_FROM_HOME_M)
+
+
+SKY = {0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "overcast", 45: "fog", 48: "fog", 51: "light drizzle",
+       53: "drizzle", 55: "heavy drizzle", 61: "light rain", 63: "rain", 65: "heavy rain", 71: "light snow", 73: "snow",
+       75: "heavy snow", 80: "light showers", 81: "showers", 82: "heavy showers", 95: "thunderstorm",
+       96: "thunderstorm with hail", 99: "thunderstorm with hail"}
+
+
+def get_weather():
+    """The weather where the drone is, right now: wind, gusts, rain, temperature.
+
+    Two free services, tried in turn, because either can be unreachable for a few minutes:
+    open-meteo.com first (it also gives gusts and sunset), then the Norwegian weather institute (met.no).
+    """
+    lat, lon, _, _ = position()
+    problems = []
+    for service in (weather_open_meteo, weather_met_no):
+        try:
+            now = service(lat, lon)
+        except Exception as error:
+            problems.append(f"{service.__name__}: {error}")
+            continue
+        gusts = now.get("gusts_ms")
+        strongest = gusts if gusts is not None else now["wind_ms"]          # no gust reading: judge by the steady wind
+        return {"status": "done", **now, "too_windy_to_fly": strongest > WINDY_MS, "windy_above_ms": WINDY_MS}
+    return failed("no weather service answered (" + "; ".join(problems) + ")")
+
+
+def ask_web(host, path):
+    """GET one JSON answer from a web service, giving up after 4 seconds."""
+    service = http.client.HTTPSConnection(host, timeout=4)
+    service.request("GET", path, headers={"User-Agent": "tron-s500-ground-station"})
+    answer = json.loads(service.getresponse().read())
+    service.close()
+    return answer
+
+
+def weather_open_meteo(lat, lon):
+    found = ask_web("api.open-meteo.com",
+                    f"/v1/forecast?latitude={lat:.4f}&longitude={lon:.4f}&wind_speed_unit=ms&timezone=auto&forecast_days=1"
+                    "&daily=sunset&current=temperature_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m,precipitation,"
+                    "cloud_cover,weather_code")
+    now = found["current"]
+    return {"sky": SKY.get(now["weather_code"], "unknown"),
+            "temperature_c": round(now["temperature_2m"]),
+            "wind_ms": round(now["wind_speed_10m"], 1),
+            "gusts_ms": round(now["wind_gusts_10m"], 1),
+            "wind_from_deg": round(now["wind_direction_10m"]),       # 0 means the wind comes from the north
+            "rain_mm": now["precipitation"],
+            "cloud_pct": now["cloud_cover"],
+            "sunset": found["daily"]["sunset"][0][-5:],              # local time, like 19:48
+            "source": "open-meteo.com"}
+
+
+def weather_met_no(lat, lon):
+    found = ask_web("api.met.no", f"/weatherapi/locationforecast/2.0/compact?lat={lat:.4f}&lon={lon:.4f}")
+    hour = found["properties"]["timeseries"][0]["data"]
+    now, ahead = hour["instant"]["details"], hour.get("next_1_hours", {})
+    return {"sky": ahead.get("summary", {}).get("symbol_code", "unknown").split("_")[0],      # "clearsky_day" -> "clearsky"
+            "temperature_c": round(now["air_temperature"]),
+            "wind_ms": round(now["wind_speed"], 1),
+            "gusts_ms": None,                                        # this service gives no gusts here
+            "wind_from_deg": round(now["wind_from_direction"]),
+            "rain_mm": ahead.get("details", {}).get("precipitation_amount", 0),
+            "cloud_pct": round(now["cloud_area_fraction"]),
+            "source": "met.no"}
+
+
+def web_search(question):
+    """Answer a general question from the internet. Claude searches the web and gives back a short answer."""
+    lat, lon, _, _ = position()
+    try:
+        answer = anthropic.Anthropic(api_key=setting("ANTHROPIC_API_KEY")).messages.create(
+            model="claude-haiku-5-5", max_tokens=400,
+            thinking={"type": "disabled"}, output_config={"effort": "low"},     # one search, no pondering: about 2.5 s
+            system="Answer in one or two short plain sentences that can be read aloud. No lists, links or symbols. "
+                   f"Today is {time.strftime('%A %d %B %Y')}. The person is near latitude {lat:.3f}, longitude {lon:.3f}.",
+            tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 1}],
+            messages=[{"role": "user", "content": question}])
+    except anthropic.APIError as error:
+        return failed(f"the search did not work: {error}")
+    kinds = [part.type for part in answer.content]
+    after = len(kinds) - kinds[::-1].index("web_search_tool_result") if "web_search_tool_result" in kinds else 0
+    words = " ".join(part.text.strip() for part in answer.content[after:] if part.type == "text").strip()   # only what came after the search
+    return {"status": "done", "answer": " ".join(words.split())} if words else failed("the search found no answer")
+
+
+# Everything Tron can do. The LLM's description of each one is in agent.py (TOOLS).
+COMMANDS = {
+    "get_status": get_status,
+    "takeoff": takeoff,
+    "move": move,
+    "turn": turn,
+    "goto": goto,
+    "set_speed": set_speed,
+    "orbit": orbit,
+    "hold": hold,
+    "land": land,
+    "return_home": return_home,
+    "find_place": find_place,
+    "get_weather": get_weather,
+    "web_search": web_search,
+}
+
+
+def run(name, *numbers, note="", **named):
+    """Run one command by name, time it, and save one line to the trace log.
+
+    This is the only door into the commands: you, the keyboard and the LLM all use it.
+    note is extra text for the trace line, e.g. which request and step this is.
+    """
+    inputs = [f"{n:.7f}".rstrip("0").rstrip(".") for n in numbers] + [f"{k}={v}" for k, v in named.items()]
+    call = f"{name}({', '.join(inputs)})"
+    start = time.time()
+    try:
+        result = COMMANDS[name](*numbers, **named)
+    except Cancelled:
+        halt()
+        result = {"status": "cancelled", "reason": "interrupted, now hovering"}
+    except Exception as error:                     # a crash is reported, never hidden
+        result = failed(f"{type(error).__name__}: {error}")
+    result["seconds"] = round(time.time() - start, 1)
+
+    summary = result.get("reason") or ", ".join(f"{k}={v}" for k, v in result.items() if k not in ("status", "seconds"))
+    trace("command", f"{note}{call:<18} {result['status']:<9} {summary}  [{result['seconds']} s]")
+    return result
+
 
 if __name__ == "__main__":
     name, numbers = sys.argv[1], [float(x) for x in sys.argv[2:]]
     connect()
-    print(COMMANDS[name](*numbers))
+    run(name, *numbers)

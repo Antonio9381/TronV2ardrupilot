@@ -1,0 +1,72 @@
+{
+  "name": "Square patrol",
+  "repeat": 1,
+  "steps": [
+    {
+      "kind": "takeoff",
+      "inputs": {
+        "alt_m": 10.0
+      }
+    },
+    {
+      "kind": "move",
+      "inputs": {
+        "forward_m": 20.0,
+        "right_m": 0.0,
+        "up_m": 0.0
+      }
+    },
+    {
+      "kind": "turn",
+      "inputs": {
+        "degrees": 90.0
+      }
+    },
+    {
+      "kind": "move",
+      "inputs": {
+        "forward_m": 20.0,
+        "right_m": 0.0,
+        "up_m": 0.0
+      }
+    },
+    {
+      "kind": "turn",
+      "inputs": {
+        "degrees": 90.0
+      }
+    },
+    {
+      "kind": "move",
+      "inputs": {
+        "forward_m": 20.0,
+        "right_m": 0.0,
+        "up_m": 0.0
+      }
+    },
+    {
+      "kind": "turn",
+      "inputs": {
+        "degrees": 90.0
+      }
+    },
+    {
+      "kind": "move",
+      "inputs": {
+        "forward_m": 20.0,
+        "right_m": 0.0,
+        "up_m": 0.0
+      }
+    },
+    {
+      "kind": "turn",
+      "inputs": {
+        "degrees": 90.0
+      }
+    },
+    {
+      "kind": "return_home",
+      "inputs": {}
+    }
+  ]
+}

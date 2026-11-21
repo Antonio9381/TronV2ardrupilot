@@ -1,0 +1,202 @@
+/* TRON's shared look: the colours, fonts and small parts every S500 page uses (the Fly page, the Workflow builder,
+   the Activity view). Taken from the TRON Fly app (~/tron-fly-clean/src/clean/clean.css, dark.css, chat.css), so the
+   pages match it. Link it with  <link rel="stylesheet" href="/ui/tron.css">  and set the theme on <html>:
+   document.documentElement.dataset.theme = localStorage.theme ("light" or "dark"). */
+
+/* ---------- the colours and sizes, light ---------- */
+:root {
+  --ink: #161c2a;                         /* main text */
+  --ink-2: #5a6274;                       /* quieter text */
+  --ink-3: #737b8c;                       /* labels */
+  --blue: #2f6bea;                        /* links, focus rings */
+  --blue-soft: #e4edfd;
+  --tron-blue: #4c7de6;                   /* the logo's blue: Take off, the route, "now" */
+  --navy: #17223a;
+  --green: #1f9d55;
+  --red: #e5484d;                         /* Stop */
+  --amber: #b25e09;                       /* paused, warnings */
+
+  --page: #dfe9f7;                        /* behind everything */
+  --surface: #fff;                        /* the menu bar, the Chat page, plain cards */
+  --surface-2: #f6f7f9;                   /* a quieter block on a surface (trace, code) */
+  --track: #f1f2f5;                       /* the tabs' track, round buttons on the bar, chat bubbles */
+  --track-hover: #e7e9ee;
+  --field: rgba(22, 32, 54, 0.06);        /* quiet buttons and inputs */
+  --field-hover: rgba(22, 32, 54, 0.12);
+  --line: #e6e8ed;                        /* card borders */
+  --hair: rgba(22, 32, 54, 0.09);         /* hairlines between things */
+  --panel: rgba(255, 255, 255, 0.9);      /* glass: what floats over the map */
+  --panel-solid: #fbfcfe;
+  --pill: #111318;                        /* the black accent: selected tab, main buttons */
+  --pill-ink: #fff;
+  --pill-ring: rgba(255, 255, 255, 0.82);
+  --icon: #2a3245;
+
+  --rim: inset 0 0 0 1px rgba(255, 255, 255, 0.7);
+  --shadow: 0 10px 30px rgba(28, 44, 80, 0.12), 0 1px 3px rgba(28, 44, 80, 0.08);
+  --shadow-sm: 0 4px 14px rgba(28, 44, 80, 0.12), 0 1px 2px rgba(28, 44, 80, 0.08);
+  --blur: blur(22px) saturate(1.6);
+
+  --radius-card: 20px;
+  --radius-box: 14px;
+  --top: 14px;                            /* the gap above and below the top row */
+  --row: 48px;                            /* the top row's height */
+  --bar: calc(var(--top) * 2 + var(--row));   /* the menu bar: 76px */
+  --below: calc(var(--bar) + 14px);       /* where things under the bar start */
+  --gut: 20px;                            /* the gap at the screen's edges */
+
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: light;
+}
+
+/* ---------- the same, dark ---------- */
+:root[data-theme="dark"] {
+  --ink: #eef1f6;
+  --ink-2: #aab2c2;
+  --ink-3: #8c95a7;
+  --blue: #7aa5ff;
+  --blue-soft: rgba(122, 165, 255, 0.16);
+  --green: #3ccb7f;
+  --red: #e5484d;
+  --amber: #f5a54a;
+
+  --page: #0b0d12;
+  --surface: #0f1218;
+  --surface-2: #141821;
+  --track: #1b1f28;
+  --track-hover: #262c38;
+  --field: rgba(255, 255, 255, 0.08);
+  --field-hover: rgba(255, 255, 255, 0.14);
+  --line: rgba(255, 255, 255, 0.08);
+  --hair: rgba(255, 255, 255, 0.09);
+  --panel: rgba(23, 27, 36, 0.88);
+  --panel-solid: #171b24;
+  --pill: #f4f5f7;
+  --pill-ink: #0f1218;
+  --pill-ring: rgba(15, 18, 24, 0.85);
+  --icon: #dfe3ea;
+
+  --rim: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.3);
+  color-scheme: dark;
+}
+
+/* ---------- every element ---------- */
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; margin: 0; }
+body { font: 400 14px/1.4 var(--font); color: var(--ink); background: var(--page); -webkit-font-smoothing: antialiased; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; border: 0; background: none; padding: 0; }
+:focus-visible { outline: 2.5px solid var(--blue); outline-offset: 2px; }
+h1, h2, h3 { font-family: var(--font-display); letter-spacing: -0.02em; color: var(--ink); margin: 0; }
+a { color: var(--blue); }
+code, pre, .mono { font-family: var(--mono); }
+
+/* ---------- glass: frosted, with a bright rim. Only for what floats over the map or a picture. ---------- */
+.glass {
+  background: var(--panel); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+  box-shadow: var(--shadow), var(--rim);
+}
+/* A plain card on a surface (no map behind it). */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-card); }
+
+/* ---------- small labels ---------- */
+.eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-3); }
+.tag { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--amber); background: var(--field); }
+kbd { font: 600 11px/1 var(--font); padding: 4px 6px; border-radius: 6px; color: var(--ink-2); border: 1px solid var(--hair); background: var(--field); }
+
+/* ---------- round icon buttons ---------- */
+/* On a map or a picture: white with a shadow, 40px. */
+.round {
+  width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--icon);
+  background: #fff; box-shadow: var(--shadow-sm); transition: transform 0.15s, background 0.15s;
+}
+.round:hover { background: #f4f7fc; }
+.round:active { transform: scale(0.95); }
+.round.is-on, .round[aria-pressed="true"] { background: var(--blue-soft); color: var(--blue); }
+:root[data-theme="dark"] .round { background: #1d222c; }
+:root[data-theme="dark"] .round:hover { background: #262c38; }
+/* On the menu bar: a flat grey circle the height of the top row, 48px. Pressed is navy (white in the dark). */
+.gbtn {
+  position: relative; width: var(--row); height: var(--row); border-radius: 50%; display: grid; place-items: center;
+  color: #0f1830; background: var(--track); text-decoration: none; transition: background 0.15s, color 0.15s;
+}
+.gbtn:hover { background: var(--track-hover); }
+.gbtn[aria-pressed="true"] { background: #18203f; color: #fff; }
+:root[data-theme="dark"] .gbtn { background: #1d222c; color: #e6e9ef; }
+:root[data-theme="dark"] .gbtn:hover { background: #262c38; }
+:root[data-theme="dark"] .gbtn[aria-pressed="true"] { background: #f4f5f7; color: #0f1218; }
+
+/* ---------- buttons with words ---------- */
+/* .btn is the black pill (white in the dark). Add --quiet for grey, --blue for "go", --danger for red, --big for the
+   taller one with the light ring (TRON Fly's Manual control). */
+.btn {
+  height: 40px; padding: 0 18px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  font-size: 14px; font-weight: 600; white-space: nowrap; color: var(--pill-ink); background: var(--pill);
+  transition: background 0.15s, transform 0.12s, opacity 0.2s;
+}
+.btn:active { transform: scale(0.97); }
+.btn:disabled { opacity: 0.4; cursor: default; }
+.btn--quiet { color: var(--ink); background: var(--field); }
+.btn--quiet:hover { background: var(--field-hover); }
+.btn--blue { color: #fff; background: var(--tron-blue); box-shadow: 0 6px 16px rgba(76, 125, 230, 0.32); }
+.btn--blue:hover { background: #416fd6; }
+.btn--danger { color: #fff; background: var(--red); box-shadow: 0 6px 14px rgba(229, 72, 77, 0.32); }
+.btn--danger:hover { background: #d83b40; }
+.btn--big { height: 42px; box-shadow: inset 0 0 0 2px var(--pill-ring), 0 0 0 1.5px var(--pill), 0 4px 14px rgba(10, 14, 24, 0.24); }
+
+/* ---------- a switch between a few choices ---------- */
+.seg { display: inline-flex; padding: 4px; border-radius: 16px; gap: 2px; background: var(--field); }
+.seg button {
+  min-width: 50px; height: 38px; padding: 0 14px; border-radius: 12px; font-size: 14px; font-weight: 600; color: #6a7285;
+  transition: background 0.2s, color 0.2s;
+}
+.seg button:hover { color: var(--ink); }
+.seg button[aria-pressed="true"] { background: #dce7fb; color: var(--blue); }
+:root[data-theme="dark"] .seg button { color: #9aa3b4; }
+:root[data-theme="dark"] .seg button[aria-pressed="true"] { background: rgba(122, 165, 255, 0.18); color: #a9c4ff; }
+
+/* ---------- things you type in ---------- */
+.field, input[type="text"].field, select.field, textarea.field {
+  height: 40px; padding: 0 14px; border: 0; outline: 0; border-radius: 12px; font-size: 15px; color: var(--ink);
+  background: var(--field); box-shadow: inset 0 0 0 1px var(--hair); transition: box-shadow 0.2s;
+}
+textarea.field { height: auto; padding: 11px 13px; resize: vertical; line-height: 1.45; }
+.field:focus { box-shadow: inset 0 0 0 1.5px var(--tron-blue); }
+.field::placeholder { color: var(--ink-3); }
+
+/* ---------- a pill that says how something is: grey dot, or --ok green, --wait amber, --bad red ---------- */
+.drone-pill {
+  height: 32px; max-width: 100%; display: inline-flex; align-items: center; gap: 8px; padding: 0 12px 0 10px;
+  border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--ink); background: var(--panel-solid); box-shadow: var(--shadow-sm);
+}
+.drone-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drone-pill__dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: #9aa2b1; }
+.drone-pill--ok .drone-pill__dot { background: #12c27a; box-shadow: 0 0 0 3px rgba(18, 194, 122, 0.2); }
+.drone-pill--wait .drone-pill__dot { background: #e8a93a; box-shadow: 0 0 0 3px rgba(232, 169, 58, 0.2); }
+.drone-pill--bad .drone-pill__dot { background: #e5484d; }
+
+/* ---------- a menu that pops up ---------- */
+.menu { position: absolute; z-index: 4; min-width: 200px; padding: 6px; border-radius: 16px; animation: rise 0.18s ease-out; }
+.menu button { width: 100%; min-height: 40px; display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 10px; font-size: 14px; text-align: left; }
+.menu button:hover { background: rgba(47, 107, 234, 0.08); }
+:root[data-theme="dark"] .menu button:hover { background: rgba(122, 165, 255, 0.12); }
+@keyframes rise { from { opacity: 0; transform: translateY(12px) scale(0.98); } to { opacity: 1; transform: none; } }
+
+/* ---------- thin scrollbars that suit both themes ---------- */
+* { scrollbar-width: thin; scrollbar-color: var(--hair) transparent; }
+
+/* ---------- for people who ask for less ---------- */
+@media (prefers-reduced-transparency: reduce) {
+  .glass { background: var(--panel-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (prefers-contrast: more) {
+  :root { --ink-2: #3c4352; --ink-3: #4a5160; --hair: rgba(22, 32, 54, 0.3); }
+  .glass { box-shadow: var(--shadow), inset 0 0 0 1px rgba(22, 32, 54, 0.35); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

@@ -11,3 +11,7 @@ __pycache__/
 .venv-amc/
 eeprom.bin
 terrain/
+
+# keys and ids: never commit these
+.env
+.voice_agent.json

@@ -1,0 +1,275 @@
+<!doctype html>
+<!-- The workflow view (for development), laid out like n8n.
+     Left: every request since the bridge started ("executions"), newest first.
+     Middle: the chosen request as a row of nodes joined by lines:
+       what you said -> what Tron thought -> each tool call -> each flying step -> what he replied.
+     Bottom: click a node to see everything about it.
+     It only reads: GET /status for the live queue and GET /trace for the trace lines. It never sends a command. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tron workflow view</title>
+<style>
+  /* the same colours and fonts as the Fly page (/ui/tron.css), so this view does not look foreign inside its tab */
+  :root { --bg:#f6f7f9; --canvas:#fff; --dot:#e1e4ea; --card:#fff; --line:#e6e8ed; --text:#161c2a; --dim:#5a6274; --wire:#aab2c0;
+          --ok:#1f9d55; --bad:#d83b40; --warn:#b25e09; --run:#2f6bea; --wait:#737b8c; --pick:#e4edfd;
+          --font:-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif; --mono:ui-monospace, "SF Mono", Menlo, monospace; color-scheme:light; }
+  :root[data-theme="dark"] { --bg:#0b0d12; --canvas:#0f1218; --dot:#232833; --card:#141821; --line:#262b36; --text:#eef1f6; --dim:#aab2c2; --wire:#4a5263;
+          --ok:#3ccb7f; --bad:#ff6b6f; --warn:#f5a54a; --run:#7aa5ff; --wait:#8c95a7; --pick:#1b2740; color-scheme:dark; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.45 var(--font); -webkit-font-smoothing:antialiased;
+         display:grid; grid-template-columns:290px minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto; }
+  .label { font-size:11px; letter-spacing:.12em; text-transform:uppercase; color:var(--dim); font-weight:600; }
+  .mono { font-family:var(--mono); }
+
+  /* top: the live queue */
+  header { grid-column:1 / -1; display:flex; align-items:center; gap:10px; padding:10px 16px; border-bottom:1px solid var(--line);
+           background:var(--card); overflow-x:auto; white-space:nowrap; }
+  .chip { border:1px solid var(--line); border-radius:999px; padding:4px 11px; font:12px var(--mono); }
+  .chip.run { border-color:var(--run); color:var(--run); font-weight:600; }
+  .chip.none { color:var(--dim); border-style:dashed; }
+  .paused { color:var(--warn); font-weight:700; }
+  .gap { width:14px; flex:none; }
+
+  /* left: the list of requests */
+  aside { grid-row:2 / 4; border-right:1px solid var(--line); background:var(--card); overflow-y:auto; }
+  aside .label { padding:14px 16px 8px; }
+  .run-row { display:grid; grid-template-columns:10px 1fr; gap:10px; padding:10px 16px; border-top:1px solid var(--line); cursor:pointer; }
+  .run-row:hover { background:var(--canvas); }
+  .run-row.picked { background:var(--pick); box-shadow:inset 3px 0 0 var(--run); }
+  .run-row .light { width:9px; height:9px; border-radius:50%; margin-top:5px; background:var(--ok); }
+  .run-row.bad .light { background:var(--bad); }  .run-row.live .light { background:var(--run); animation:pulse 1.1s infinite; }
+  .run-row.quiet .light { background:var(--wait); }
+  .run-row .said { font-weight:600; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .run-row .meta { color:var(--dim); font-size:11.5px; margin-top:2px; }
+  @keyframes pulse { 50% { opacity:.35; } }
+
+  /* middle: the canvas */
+  main { position:relative; overflow:auto; background:var(--canvas);
+         background-image:radial-gradient(var(--dot) 1.2px, transparent 1.2px); background-size:22px 22px; }
+  .title { position:sticky; left:0; padding:16px 22px 0; }
+  .title b { font-size:16px; }
+  .title .meta { color:var(--dim); margin-top:2px; }
+  .flow { display:flex; align-items:flex-start; padding:34px 28px 40px; width:max-content; }
+  .node { width:118px; flex:none; text-align:center; cursor:pointer; }
+  .tile { position:relative; width:78px; height:78px; margin:0 auto 8px; border-radius:18px; background:var(--card);
+          border:2px solid var(--line); display:grid; place-items:center; color:var(--dim);
+          box-shadow:0 1px 2px rgba(0,0,0,.06), 0 6px 16px rgba(0,0,0,.05); transition:transform .12s; }
+  .node:hover .tile { transform:translateY(-2px); }
+  .node.picked .tile { outline:3px solid var(--run); outline-offset:3px; }
+  .tile svg { width:30px; height:30px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  .node.start .tile { border-radius:39px 18px 18px 39px; }                 /* the trigger, shaped like n8n's */
+  .badge { position:absolute; right:-7px; bottom:-7px; width:22px; height:22px; border-radius:50%; background:var(--wait);
+           color:#fff; font:700 12px/22px var(--font); border:2px solid var(--canvas); }
+  .node.done .tile, .node.said .tile { border-color:var(--ok); color:var(--ok); }       .node.done .badge, .node.said .badge { background:var(--ok); }
+  .node.blocked .tile, .node.failed .tile { border-color:var(--bad); color:var(--bad); } .node.blocked .badge, .node.failed .badge { background:var(--bad); }
+  .node.cancelled .tile, .node.warn .tile { border-color:var(--warn); color:var(--warn); } .node.cancelled .badge, .node.warn .badge { background:var(--warn); }
+  .node.flying .tile { border-color:var(--run); color:var(--run); animation:pulse 1.1s infinite; }  .node.flying .badge { background:var(--run); }
+  .node .name { font-weight:700; font-size:12.5px; overflow-wrap:anywhere; }
+  .node .sub { color:var(--dim); font-size:11.5px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+  .node .time { margin-top:3px; font:600 11px var(--mono); color:var(--dim); }
+  .wire { flex:none; width:46px; height:78px; position:relative; margin:0 -12px; }
+  .wire::before { content:""; position:absolute; left:0; right:0; top:38px; height:2px; background:var(--wire); }
+  .wire::after { content:""; position:absolute; right:-1px; top:34px; border:5px solid transparent; border-left:7px solid var(--wire); border-right:0; }
+  .empty { color:var(--dim); padding:60px 28px; }
+
+  /* bottom: everything about the node you clicked */
+  footer { grid-column:2; border-top:1px solid var(--line); background:var(--card); padding:12px 22px 14px; max-height:34vh; overflow:auto; }
+  footer .grid { display:grid; grid-template-columns:110px minmax(0,1fr); gap:5px 14px; margin-top:8px; }
+  footer .grid span { color:var(--dim); }
+  footer .grid div { overflow-wrap:anywhere; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <span class="label">Flying now</span><span id="running"></span><span class="gap"></span>
+  <span class="label">Waiting</span><span id="waiting" style="display:contents"></span><span id="paused" class="paused"></span>
+</header>
+<aside><div class="label">Requests</div><div id="runs"></div></aside>
+<main><div id="canvas"><p class="empty">Nothing yet. Say or type something to Tron on the Fly tab.</p></div></main>
+<footer id="detail"><span class="label">Click a node to see its details</span></footer>
+
+<script>
+// the same light or dark choice as the main page (it saves the choice; we read it here)
+const theme = () => { try { document.documentElement.dataset.theme = localStorage.getItem("theme") || "dark"; } catch {} };
+theme(); window.addEventListener("storage", theme);
+const $ = id => document.getElementById(id);
+const esc = t => String(t).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const seconds = stamp => new Date(stamp.replace(" ", "T")).getTime() / 1000;
+
+// One trace line looks like:  2026-11-14 10:42:40  queued    #2 1. takeoff(alt_m=10)
+// Turn the lines into requests: { number, prompt, start, end, nodes: [...] }
+function read(lines) {
+  const requests = [];                // in the order they happened
+  let open = {};                      // request number -> the request it currently means
+  let last = null;
+  for (const line of lines) {
+    const m = line.match(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)  (\S+)\s+(.*)$/s);
+    if (!m) { if (last) last.text += "\n" + line; continue; }      // a reply that ran over several lines
+    let [, stamp, who, text] = m;
+    const at = seconds(stamp);
+    const tag = text.match(/^#(\d+) /);
+    const number = tag ? tag[1] : who === "voice" ? "voice" : "operator";
+    if (tag) text = text.slice(tag[0].length);
+    const spoken = /^\(voice\) /.test(text);                       // said aloud, not typed
+    if (spoken) text = text.slice(8);
+
+    // a new request starts at each thing a person says, and at each operator line
+    let request = open[number];
+    const sameVoice = number === "voice" && requests.length && requests[requests.length - 1].number === "voice";
+    if (!request || who === "user" || number === "operator" || (number === "voice" && !sameVoice)) {
+      request = open[number] = { number, prompt: who === "user" ? text : "", spoken, start: at, end: at, nodes: [], steps: {} };
+      requests.push(request);
+      if (who === "user") { last = { text }; continue; }
+    }
+    request.end = at;
+    const node = { who, text, at: at - request.start };
+    last = node;
+
+    // a flying step appears twice in the log: when it is queued, and when it finishes. Show it as ONE node.
+    const queued = (who === "queued" || who === "now") && text.match(/^(\d+)\. (.*)$/s);
+    const finished = who === "command" && text.match(/^step (\d+)\/\d+\s+(.*?\))\s+(done|blocked|failed|cancelled)\s+(.*?)(?:\s+\[([\d.]+) s\])?$/s);
+    const check = who === "check_in" && text.match(/^step (\d+)\/\d+\s+(.*)$/s);
+    if (queued) {
+      Object.assign(node, { kind: who === "now" ? "Flying step, now" : "Flying step", icon: "fly", what: queued[2], state: "queued", step: queued[1] });
+      request.steps[queued[1]] = node;
+    } else if (finished && request.steps[finished[1]]) {
+      const step = request.steps[finished[1]];
+      const earlier = step.state === "cancelled" ? "interrupted earlier, then " : "";
+      Object.assign(step, { state: finished[3], note: earlier + finished[4], took: finished[5], waited: (node.at - step.at - (finished[5] || 0)) });
+      continue;
+    } else if (check && request.steps[check[1]]) {
+      Object.assign(request.steps[check[1]], { state: "done", note: "reached: Tron was woken to decide" });
+      continue;
+    } else if (who === "command") {                               // a tool that runs at once (status, speed, weather, search)
+      const tool = text.match(/^(.*?\))\s+(done|blocked|failed)\s+(.*?)(?:\s+\[([\d.]+) s\])?$/s);
+      Object.assign(node, tool ? { kind: "Tool", icon: "tool", what: tool[1], state: tool[2], note: tool[3], took: tool[4] } : { kind: "Tool", icon: "tool", what: text });
+    } else {
+      const kinds = { thinking: ["Thinking", "think"], reply: ["Tron said", "say"], bridge: ["Queue woke Tron", "bell"],
+                      news: ["News for Tron", "bell"], urgent: ["Urgent news", "alert"], workflow: ["Workflow ended", "play"],
+                      interrupt: ["Interrupted", "pause"], resumed: ["Plan resumed", "play"], cleared: ["Plan cleared", "bin"],
+                      operator: ["Operator", "hand"], llm: ["AI service", "alert"], voice: ["Voice link", "mic"] };
+      const [kind, icon] = kinds[who] || [who, "dot"];
+      const problem = who === "llm" || (who === "voice" && /error|dropped|could not|did not/.test(text));
+      Object.assign(node, { kind, icon, what: text, words: true,
+                            state: who === "interrupt" || who === "urgent" ? "warn" : problem ? "failed" : who === "reply" ? "said" : "" });
+    }
+    request.nodes.push(node);
+  }
+  return requests;
+}
+
+// small line drawings, one per kind of node
+const ICONS = {
+  chat:  '<path d="M5 6h20a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H13l-6 5v-5H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/>',
+  mic:   '<rect x="11" y="3" width="8" height="15" rx="4"/><path d="M6 14a9 9 0 0 0 18 0M15 23v4"/>',
+  think: '<circle cx="15" cy="13" r="8"/><path d="M11 25h8M12 21v4M18 21v4M12 13h.1M15 13h.1M18 13h.1"/>',
+  tool:  '<path d="M19 4a6 6 0 0 0-5.6 8.2L4 21.6 8.4 26l9.4-9.4A6 6 0 0 0 26 11l-4 4-4-1-1-4 4-4a6 6 0 0 0-2-2z"/>',
+  fly:   '<path d="M27 3 3 13l9 4 4 9z"/><path d="M27 3 12 17"/>',
+  say:   '<path d="M4 11v8h5l7 6V5l-7 6z"/><path d="M20 10a6 6 0 0 1 0 10M23 6a11 11 0 0 1 0 18"/>',
+  bell:  '<path d="M7 21V13a8 8 0 0 1 16 0v8l2 2H5zM12 26h6"/>',
+  pause: '<path d="M10 6v18M20 6v18"/>',
+  play:  '<path d="M9 5l14 10-14 10z"/>',
+  bin:   '<path d="M5 8h20M11 8V5h8v3M8 8l1 18h12l1-18"/>',
+  hand:  '<path d="M10 15V6a2 2 0 0 1 4 0v8V4a2 2 0 0 1 4 0v10V6a2 2 0 0 1 4 0v12a8 8 0 0 1-8 8h-1a8 8 0 0 1-7-4l-3-6a2 2 0 0 1 3-2z"/>',
+  alert: '<path d="M15 4 3 25h24zM15 12v6M15 21.5v.5"/>',
+  dot:   '<circle cx="15" cy="15" r="5"/>',
+};
+const icon = name => `<svg viewBox="0 0 30 30">${ICONS[name] || ICONS.dot}</svg>`;
+
+function stateOf(node, running) { return node.state === "queued" && running === node.what ? "flying" : node.state || ""; }
+
+function drawNode(node, index, running, picked) {
+  const state = stateOf(node, running);
+  const mark = { done: "✓", said: "✓", blocked: "✕", failed: "✕", cancelled: "!", warn: "!", flying: "›", queued: "…" }[state];
+  const call = !node.words && node.what.match(/^(\w+)\((.*)\)$/s);            // takeoff(alt_m=10) -> takeoff | alt_m=10
+  const name = call ? call[1] : node.kind;
+  const sub = call ? call[2] : node.what;
+  const time = node.took ? `${node.took} s` : state === "queued" ? "waiting" : state === "flying" ? "flying now" : `+${Math.round(node.at)} s`;
+  return `<div class="node ${state} ${index === picked ? "picked" : ""}" data-node="${index}">
+    <div class="tile">${icon(node.icon)}${mark ? `<span class="badge">${mark}</span>` : ""}</div>
+    <div class="name">${esc(name)}</div><div class="sub">${esc(sub)}</div><div class="time">${time}</div>
+  </div>`;
+}
+
+function drawDetail(request, node, running) {
+  if (!node) return `<span class="label">Click a node to see its details</span>`;
+  const state = stateOf(node, running);
+  const words = { done: "done", said: "said", blocked: "blocked by a safety rule", failed: "failed", cancelled: "interrupted",
+                  warn: "interrupted", flying: "flying now", queued: "waiting in the queue" }[state] || "";
+  const row = (label, value) => value || value === 0 ? `<span>${label}</span><div>${esc(value)}</div>` : "";
+  return `<span class="label">${esc(node.kind)}</span><div class="grid">
+    ${row(node.words ? "Text" : "Call", node.what)}
+    ${row("Result", node.note)}
+    ${row("Status", words)}
+    ${row("Took", node.took && node.took + " s")}
+    ${row("Waited in queue", node.waited > 1 && Math.round(node.waited) + " s")}
+    ${row("Started", "+" + Math.round(node.at) + " s after the request, at " + new Date((request.start + node.at) * 1000).toLocaleTimeString())}
+  </div>`;
+}
+
+let requests = [], running = null;
+let chosen = null;        // the request the person clicked, as its start time; null = follow the newest one
+let pickedNode = null;    // the node the person clicked, as its place in the row
+
+function draw() {
+  if (!requests.length) return;
+  const request = requests.find(r => r.start === chosen && chosen !== null) || requests[0];
+  $("runs").innerHTML = requests.map(r => {
+    const states = r.nodes.map(n => stateOf(n, running));
+    const look = states.some(s => s === "blocked" || s === "failed") ? "bad" : states.some(s => s === "flying" || s === "queued") ? "live"
+               : r.number === "operator" || r.number === "voice" ? "quiet" : "";
+    const said = r.number === "operator" ? "Operator: " + (r.nodes[0]?.what || "") : r.number === "voice" ? "Voice link"
+               : (r.spoken ? "🎙 " : "") + (r.prompt || "The queue woke Tron");
+    return `<div class="run-row ${look} ${r === request ? "picked" : ""}" data-run="${r.start}">
+      <i class="light"></i><div><div class="said">${esc(said)}</div>
+      <div class="meta">${new Date(r.start * 1000).toLocaleTimeString()} · ${Math.round(r.end - r.start)} s · ${r.nodes.length} node${r.nodes.length === 1 ? "" : "s"}</div></div></div>`;
+  }).join("");
+
+  const tools = request.nodes.filter(n => n.icon === "tool" || n.step).length;
+  const bad = request.nodes.filter(n => ["blocked", "failed"].includes(n.state)).length;
+  const first = request.prompt
+    ? `<div class="node start said"><div class="tile">${icon(request.spoken ? "mic" : "chat")}</div>
+         <div class="name">${request.spoken ? "You said" : "You typed"}</div><div class="sub">${esc(request.prompt)}</div><div class="time">start</div></div>` : "";
+  const nodes = request.nodes.map((n, i) => drawNode(n, i, running, pickedNode));
+  $("canvas").innerHTML = `<div class="title"><b>${request.number === "operator" ? "Operator" : request.number === "voice" ? "Voice link" : "#" + request.number + " " + esc(request.prompt || "The queue woke Tron")}</b>
+      <div class="meta">${new Date(request.start * 1000).toLocaleTimeString()} · ${Math.round(request.end - request.start)} s from start to finish · ${tools} tool call${tools === 1 ? "" : "s"}${bad ? ` · <span style="color:var(--bad)">${bad} did not work</span>` : ""}</div></div>
+    <div class="flow">${[first, ...nodes].filter(Boolean).join(`<div class="wire"></div>`)}</div>`;
+  $("detail").innerHTML = drawDetail(request, request.nodes[pickedNode], running);
+}
+
+$("runs").onclick = e => {
+  const row = e.target.closest("[data-run]");
+  if (!row) return;
+  chosen = +row.dataset.run === requests[0].start ? null : +row.dataset.run;     // clicking the newest means: follow the newest
+  pickedNode = null; draw();
+};
+$("canvas").onclick = e => {
+  const node = e.target.closest("[data-node]");
+  pickedNode = node ? +node.dataset.node : null; draw();
+};
+
+let shown = "";
+async function refresh() {
+  try {
+    const [status, log] = await Promise.all([fetch("/status").then(r => r.json()), fetch("/trace").then(r => r.json())]);
+    $("running").innerHTML = status.running ? `<span class="chip run">${esc(status.running)}</span>` : `<span class="chip none">nothing</span>`;
+    $("waiting").innerHTML = status.waiting.length
+      ? status.waiting.map((s, i) => `<span class="chip">${i + 1}. ${esc(s)}</span>`).join(" ")
+      : `<span class="chip none">nothing</span>`;
+    $("paused").textContent = status.paused ? "Plan paused" : "";
+
+    const key = log.trace.length + "|" + status.running;
+    if (key === shown) return;                    // nothing new to draw
+    shown = key;
+    running = status.running;
+    requests = read(log.trace).reverse();
+    draw();
+  } catch { $("running").innerHTML = `<span class="chip none">the bridge is not running</span>`; }
+}
+setInterval(refresh, 700); refresh();
+</script>
+</body>
+</html>

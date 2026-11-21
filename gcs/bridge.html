@@ -1,0 +1,1275 @@
+<!doctype html>
+<!-- The S500 page. It is the TRON Fly app's screen rebuilt as one plain file with no build step: the same top bar,
+     tabs, map, prompt capsule, flight bar and Chat page, copied from ~/tron-fly-clean/src/clean (clean.css, dark.css,
+     chat.css, agent.css, icons.tsx, TronOrb.tsx, mapStyle.ts, FlightMap.tsx). The shared colours and small parts are
+     in /ui/tron.css; what is only on this page is in the <style> below.
+     Everything it knows comes from the bridge: GET /status four times a second. Everything it does is a POST to the bridge. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TRON Fly · S500</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.24.0/maplibre-gl.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.24.0/maplibre-gl.min.js"></script>
+<link rel="stylesheet" href="/ui/tron.css">
+<style>
+  /* ---- the page: one fixed screen, nothing scrolls ---- */
+  body { overflow: hidden; }
+  .cd { position: fixed; inset: 0; }
+  .cd-main { position: absolute; inset: 0; overflow: hidden; }
+  svg.i { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+  /* ---- the top bar: one solid strip with the logo, the tabs and the round buttons on it ---- */
+  .cd-bar { position: absolute; left: 0; right: 0; top: 0; height: var(--bar); z-index: 5; background: #fff;
+            border-bottom: 1px solid rgba(22, 32, 54, 0.08); box-shadow: 0 2px 12px rgba(20, 30, 50, 0.05); }
+  .cd-top { position: absolute; left: var(--gut); right: var(--gut); top: var(--top); height: var(--row); z-index: 6; pointer-events: none; }
+  .cd-top > * { pointer-events: auto; }
+  /* the logo: TRON, then "Fly" as lettered in the logo, then a small S500 so this page is not mistaken for the app */
+  .cd-logo { position: absolute; left: 0; top: 0; height: var(--row); display: flex; align-items: center; padding: 0 20px 0 4px; color: #0f1a2e; }
+  .cd-logo .tron-fly-word { margin-left: 14px; translate: 0 3px; }
+  .cd-logo__model { margin-left: 12px; padding: 2px 6px; border-radius: 6px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em;
+                    color: var(--ink-3); box-shadow: inset 0 0 0 1px var(--hair); }
+  /* the tabs: a grey track, and one black pill that slides under the tab you pick */
+  .cd-tabs { position: absolute; left: 50%; top: 0; transform: translateX(-50%); height: var(--row); display: flex; gap: 4px; padding: 4px;
+             border-radius: 999px; background: #f1f2f5; }
+  .cd-tab { position: relative; z-index: 1; height: 40px; min-width: 96px; display: flex; align-items: center; justify-content: center; padding: 0 20px;
+            border-radius: 999px; font-size: 15px; font-weight: 500; color: #4a5266; transition: background 0.2s, color 0.2s, box-shadow 0.2s; }
+  .cd-tab:not(.is-on):hover { background: rgba(255, 255, 255, 0.7); color: var(--ink); }
+  .cd-tab.is-on { color: #fff; font-weight: 600; transition: color 0.25s ease 0.32s; }
+  .cd-tab:focus-visible { outline: 2px solid #111318; outline-offset: 2px; }
+  .cd-tabs__pill { position: absolute; left: 0; top: 4px; height: 40px; border-radius: 999px; background: #111318;
+                   box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.82), 0 0 0 1.5px #111318, 0 4px 14px rgba(10, 14, 24, 0.28); }
+  .cd-tabs__pill.is-moving { transition: transform 0.55s cubic-bezier(0.32, 0.72, 0.2, 1) 0.12s, width 0.55s cubic-bezier(0.32, 0.72, 0.2, 1) 0.12s; }
+
+  /* the light and dark switch, far right: a black and white disc that turns half a turn */
+  .cd-top__right { position: absolute; right: 0; top: 4px; display: flex; }
+  .theme-toggle { width: 40px; height: 40px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: #000; transition: transform 0.3s, box-shadow 0.3s; }
+  .theme-toggle:active { transform: scale(0.95); }
+  .theme-toggle svg { width: 40px; height: 40px; display: block; }
+  .theme-toggle__core, .theme-toggle__ring { transform-box: view-box; transform-origin: 120px 120px; transition: transform 0.5s ease-in-out; }
+  .theme-toggle.is-dark .theme-toggle__core { transform: rotate(-180deg); }
+  .theme-toggle.is-dark .theme-toggle__ring { transform: rotate(180deg); }
+  /* the new theme spreads in a circle from the switch, over the old one */
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+  ::view-transition-old(root) { z-index: -1; }
+  ::view-transition-new(root) { animation: theme-reveal 0.75s cubic-bezier(0.16, 1, 0.3, 1); }
+  @keyframes theme-reveal { from { clip-path: circle(0 at var(--vt-x, 100%) var(--vt-y, 0)); } to { clip-path: circle(var(--vt-r, 150%) at var(--vt-x, 100%) var(--vt-y, 0)); } }
+
+  /* the round buttons left of the switch: Layers on Fly; on the other tabs a red Stop, so Stop is never out of reach */
+  .top-round { position: absolute; right: calc(var(--gut) + 40px + 12px); top: var(--top); z-index: 7; display: flex; gap: 10px; }
+  body:not([data-tab="fly"]) .layers-pick, body[data-tab="fly"] .gbtn--stop { display: none; }
+  .gbtn.gbtn--stop, :root[data-theme="dark"] .gbtn.gbtn--stop { background: #e5484d; color: #fff; box-shadow: 0 6px 14px rgba(229, 72, 77, 0.32); }
+  .gbtn.gbtn--stop:hover, :root[data-theme="dark"] .gbtn.gbtn--stop:hover { background: #d83b40; }
+  /* a thin beam of light runs round a round button while the pointer is on it */
+  .hover-beam { position: relative; display: inline-flex; border-radius: 50%; }
+  .hover-beam::after { content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity 0.25s;
+    background: conic-gradient(from 0deg, transparent 0deg 200deg, rgba(120, 130, 150, 0.25) 260deg, rgba(40, 48, 66, 0.9) 340deg, transparent 360deg);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px));
+    animation: orbit 2.4s linear infinite; }
+  :root[data-theme="dark"] .hover-beam::after { background: conic-gradient(from 0deg, transparent 0deg 200deg, rgba(200, 210, 230, 0.25) 260deg, rgba(255, 255, 255, 0.95) 340deg, transparent 360deg); }
+  .hover-beam:hover::after, .hover-beam:focus-within::after { opacity: 1; }
+  @keyframes orbit { to { rotate: 360deg; } }
+
+  /* the map-style picker: tap Layers and two picture tiles spring out under it as one liquid shape.
+     The liquid is a blurred, sharpened copy of plain blobs (the #goo filter); the tiles on top of it are see-through. */
+  .layers-pick { position: relative; width: var(--row); height: var(--row); --layers-fill: #f1f2f5; }
+  .layers-pick__liquid, .layers-pick__tiles { position: absolute; left: 0; top: 0; width: var(--row); height: var(--row); }
+  .layers-pick__liquid { filter: url(#goo); }
+  .layers-pick__liquid i, .look-tile { position: absolute; left: 50%; top: 50%; width: 86px; height: 80px; margin: -40px 0 0 -43px; border-radius: 16px;
+    transform: scale(0.45); transition: transform 0.55s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s; }
+  .layers-pick__liquid i { background: var(--layers-fill); }
+  .layers-pick__liquid i.is-base { width: var(--row); height: var(--row); margin: calc(var(--row) / -2) 0 0 calc(var(--row) / -2); border-radius: 50%; transform: none; }
+  .layers-pick.is-open [data-at="0"] { transform: translate(-48px, 74px); transition-delay: 45ms; }
+  .layers-pick.is-open [data-at="1"] { transform: translate(48px, 74px); }
+  .layers-pick > .hover-beam { z-index: 1; }
+  .look-tile { padding: 6px 6px 0; display: flex; flex-direction: column; align-items: center; gap: 4px; background: transparent; opacity: 0; pointer-events: none; }
+  .layers-pick.is-open .look-tile { opacity: 1; pointer-events: auto; }
+  .look-tile img { width: 74px; height: 50px; border-radius: 10px; object-fit: cover; display: block; box-shadow: 0 0 0 1px rgba(22, 32, 54, 0.08); transition: box-shadow 0.2s; }
+  .look-tile span { font-size: 12px; font-weight: 500; color: var(--ink-2); }
+  .look-tile:hover img { box-shadow: 0 0 0 2px rgba(76, 125, 230, 0.45); }
+  .look-tile[aria-selected="true"] img { box-shadow: 0 0 0 2.5px #4c7de6; }
+  .look-tile[aria-selected="true"] span { color: var(--ink); font-weight: 600; }
+
+  /* ---- Fly: the map fills the screen; everything else floats on it ---- */
+  .plan, .map-wrap { position: absolute; inset: 0; }
+  .map { position: absolute; inset: 0; background: #c9d6e6; }
+  .map .maplibregl-ctrl-bottom-left { left: calc(var(--gut) - 10px); bottom: 74px; }
+  .map .maplibregl-ctrl-attrib { font-size: 10px; background: rgba(255, 255, 255, 0.7); }
+
+  /* things on the map. Home: a navy disc with a house, on a soft blue halo. */
+  .mk-home { width: 0; height: 0; }
+  .mk-halo { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px; border-radius: 50%;
+             background: radial-gradient(circle, rgba(120, 165, 255, 0.5) 0 38%, rgba(120, 165, 255, 0.22) 39% 100%); animation: halo 3.2s ease-in-out infinite; }
+  .mk-house { position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; margin: -17px; border-radius: 50%; display: grid; place-items: center;
+              background: var(--navy); color: #fff; box-shadow: 0 0 0 3px #fff, 0 3px 10px rgba(10, 20, 40, 0.4); }
+  @keyframes halo { 50% { transform: scale(1.12); opacity: 0.8; } }
+  /* the drone: its picture from above, turned to its heading, and a soft blue cone of light pointing the way it faces.
+     Zoomed far out the picture is too small to read, so it becomes an arrow on a dashed disc. */
+  .mk-beam { width: 210px; height: 210px; pointer-events: none; transition: opacity 0.6s ease; }
+  .mk-beam::before { content: ""; position: absolute; inset: 0; clip-path: polygon(50% 50%, 31% 0, 69% 0);
+    background: radial-gradient(circle at 50% 50%, rgba(47, 107, 234, 0.9) 0, rgba(47, 107, 234, 0.6) 28%, rgba(47, 107, 234, 0) 50%); }   /* strong near the drone, so the facing is easy to read */
+  .mk-beam--satellite::before { background: radial-gradient(circle at 50% 50%, rgba(120, 175, 255, 1) 0, rgba(90, 155, 255, 0.75) 28%, rgba(90, 155, 255, 0) 50%); }
+  .mk-drone { width: 0; height: 0; }
+  .mk-drone img { position: absolute; left: 50%; top: 50%; display: block; filter: drop-shadow(0 6px 8px rgba(10, 20, 40, 0.28)); transition: opacity 0.25s, scale 0.3s; }
+  .mk-drone__nav { position: absolute; left: -20px; top: -20px; opacity: 0; scale: 0.85; transition: opacity 0.25s, scale 0.3s; }
+  .mk-drone__disc { fill: rgba(44, 102, 214, 0.14); stroke: rgba(44, 102, 214, 0.55); stroke-width: 1.2; stroke-dasharray: 3 2.4; }
+  .mk-drone__arrow { fill: #2c66d6; stroke: #fff; stroke-width: 2; stroke-linejoin: round; paint-order: stroke; }
+  .mk-drone[data-scale="far"] img { opacity: 0; scale: 0.7; }
+  .mk-drone[data-scale="far"] .mk-drone__nav { opacity: 1; scale: 1; }
+  .map-wrap.is-far .mk-beam { display: none; }
+  /* the places Tron found: a numbered pin on each, the first (his best guess) in blue */
+  .mk-offer { pointer-events: none; }
+  .mk-offer__in { display: flex; flex-direction: column; align-items: center; animation: mk-offer-in 420ms cubic-bezier(.2, .8, .2, 1) calc(var(--i, 0) * 90ms) both; }
+  .mk-offer__n { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #fff; color: #17223a;
+                 font: 700 14px/1 system-ui, -apple-system, sans-serif; box-shadow: 0 2px 10px rgba(16, 24, 40, 0.28), inset 0 0 0 2px #17223a; }
+  .mk-offer--best .mk-offer__n { background: #4c7de6; color: #fff; box-shadow: 0 2px 12px rgba(76, 125, 230, 0.5), inset 0 0 0 2px #fff; }
+  .mk-offer__name { margin-top: 4px; padding: 3px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.94); color: #17223a; white-space: nowrap;
+                    font: 600 12px/1.3 system-ui, -apple-system, sans-serif; box-shadow: 0 1px 6px rgba(16, 24, 40, 0.18); }
+  .mk-offer__dot { width: 8px; height: 8px; margin-top: 4px; border-radius: 50%; background: #4c7de6; box-shadow: 0 0 0 4px rgba(76, 125, 230, 0.25); }
+  @keyframes mk-offer-in { from { opacity: 0; transform: translateY(8px) scale(0.9); } to { opacity: 1; transform: none; } }
+
+  /* ---- Fly's top left: the camera (none yet), how the drone is, and the plan card ---- */
+  .fly-left { position: absolute; left: var(--gut); top: var(--below); z-index: 2; width: 326px; display: grid; gap: 12px; justify-items: start; }
+  /* where TRON Fly shows the live camera. This drone has none, so it says so, small, and shows no picture. */
+  .pip--none { width: 100%; height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-radius: 16px;
+               font-size: 13px; font-weight: 500; color: var(--ink-2); }
+  .drone-status { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+  .drone-pill small { font-size: 12px; font-weight: 500; color: var(--ink-3); }
+  /* the plan card: what is flying now, what is waiting, and the places Tron found */
+  [hidden] { display: none !important; }
+  .fbar { width: 100%; max-height: calc(100vh - var(--below) - 220px); overflow: auto; padding: 16px 18px 14px; border-radius: 20px; }
+  .fbar h2 { margin: 6px 0 14px; font: 700 20px/1.2 var(--font-display); letter-spacing: -0.02em; color: #151a26; overflow-wrap: anywhere; }
+  .fbar__empty { margin: 8px 0 2px; padding: 12px 14px; border-radius: 12px; font-size: 13.5px; line-height: 1.45; color: var(--ink-2); background: #f4f5f8; }
+  .fbar .tag { margin-top: 12px; }
+  /* the waiting steps, as TRON Fly lists a trip: a ring per step on a line */
+  .ag-trip__steps { list-style: none; margin: 10px 0 0; padding: 0; display: grid; }
+  .ag-step { position: relative; display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; padding-bottom: 12px; }
+  .ag-step:last-child { padding-bottom: 0; }
+  .ag-step:not(:last-child)::before { content: ""; position: absolute; left: 12px; top: 23px; bottom: 3px; width: 2px; border-radius: 1px; background: rgba(76, 125, 230, 0.2); }
+  .ag-step__dot { width: 18px; height: 18px; margin: 2px 4px; border-radius: 50%; background: #fff; box-shadow: inset 0 0 0 2px rgba(22, 32, 54, 0.16); }
+  .ag-step__text b { font-size: 14.5px; font-weight: 500; color: var(--ink-2); overflow-wrap: anywhere; }
+  /* the places, as TRON Fly lists them: number, name, how far */
+  #options:empty { display: none; }
+  #options { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hair); }
+  .ag-found__list { list-style: none; margin: 8px -8px 0; padding: 0; display: grid; gap: 2px; }
+  .ag-found__list button { display: grid; grid-template-columns: 22px 1fr auto; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 6px 8px;
+                           border-radius: 12px; text-align: left; font: 14px/1.2 var(--font); color: var(--ink); }
+  .ag-found__list button:hover { background: rgba(76, 125, 230, 0.1); }
+  .ag-found__list button b { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-size: 11px; color: #4c7de6; box-shadow: inset 0 0 0 1.5px #4c7de6; }
+  .ag-found__list li:first-child button b { color: #fff; background: #4c7de6; box-shadow: none; }
+  .ag-found__list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .ag-found__list button small { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
+  .ag-found__list button.far, .ag-found__list button.far small { color: var(--ink-3); }
+
+  /* the manual-control keys, under the tabs while manual control is on */
+  .tool-hint { position: absolute; left: 50%; top: var(--below); transform: translateX(-50%); z-index: 4; display: none; align-items: center;
+               height: 44px; padding: 0 18px; border-radius: 999px; font-size: 14px; color: var(--ink); white-space: nowrap; }
+  .tool-hint.is-on { display: flex; animation: rise 0.2s ease-out; }
+
+  /* ---- the flight buttons: a frosted capsule on the right, the red Stop on top (TRON Fly's control rail) ---- */
+  .rail { position: absolute; right: var(--gut); top: 50%; transform: translateY(-58%); z-index: 3; display: grid; gap: 12px; padding: 12px 9px; border-radius: 999px;
+          background: linear-gradient(180deg, rgba(234, 245, 253, 0.94), rgba(246, 247, 250, 0.94) 38%, rgba(244, 245, 248, 0.94));
+          -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+          box-shadow: 0 14px 34px rgba(28, 44, 80, 0.14), 0 2px 6px rgba(28, 44, 80, 0.06), inset 0 0 0 1px rgba(255, 255, 255, 0.85); }
+  .rail__btn { position: relative; width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; color: #111318; background: #e9e9ee;
+               transition: background 0.18s, color 0.18s, transform 0.12s; }
+  .rail__btn:hover { background: #dedfe5; }
+  .rail__btn:active { transform: scale(0.94); }
+  .rail__btn--stop { width: 52px; height: 52px; margin: 0 -2px 2px; background: #e5484d; box-shadow: 0 6px 14px rgba(229, 72, 77, 0.32); }
+  .rail__btn--stop:hover { background: #d83b40; }
+  .rail__square { width: 17px; height: 17px; border-radius: 4px; background: #fff; }
+  .rail__btn.rail__btn--takeoff { color: #fff; background: #4c7de6; box-shadow: 0 6px 14px rgba(76, 125, 230, 0.35); }
+  .rail__btn.rail__btn--takeoff:hover { background: #416fd6; }
+  .rail__btn.rail__btn--resume { color: #fff; background: #22a35a; box-shadow: 0 6px 14px rgba(34, 163, 90, 0.32); }   /* green while the plan is paused */
+  .rail__btn.rail__btn--resume:hover { background: #1c9150; }
+  .rail__btn:focus-visible { outline: 2px solid #111318; outline-offset: 3px; }
+  /* each button's name, beside it, after the pointer rests on it for half a second (at once from the keyboard) */
+  .rail__btn[data-tip]::after { content: attr(data-tip); position: absolute; right: calc(100% + 14px); top: 50%; translate: 4px -50%; padding: 6px 11px; border-radius: 9px;
+    white-space: nowrap; pointer-events: none; font: 500 13px/1.2 var(--font); color: #fff; background: #1d2230; box-shadow: 0 6px 16px rgba(10, 14, 24, 0.22);
+    opacity: 0; transition: opacity 0.15s, translate 0.15s; }
+  .rail__btn[data-tip]:hover::after { opacity: 1; translate: 0 -50%; transition-delay: 0.5s; }
+  .rail__btn[data-tip]:focus-visible::after { opacity: 1; translate: 0 -50%; }
+
+  /* bottom right: back to the drone, and zoom */
+  .mapctl { position: absolute; right: var(--gut); bottom: 104px; z-index: 3; display: grid; gap: 12px; justify-items: center; }
+  .zoom { width: 40px; border-radius: 20px; display: grid; overflow: hidden; }
+  .zoom button { height: 40px; display: grid; place-items: center; color: #2a3245; }
+  .zoom button:hover { background: rgba(20, 30, 50, 0.05); }
+  .zoom button + button { border-top: 1px solid var(--hair); }
+
+  /* ---- Tron's words and the prompt capsule, bottom centre ---- */
+  .capsule-wrap { position: absolute; left: 50%; bottom: 92px; transform: translateX(-50%); width: min(560px, calc(100% - 2 * var(--gut))); z-index: 3; display: grid; gap: 10px; }
+  .said { padding: 12px 16px; border-radius: 18px; font-size: 14.5px; line-height: 1.45; max-height: 132px; overflow: auto; }
+  .said:empty { display: none; }
+  .said .you { color: var(--ink-3); margin: 0 0 4px; font-size: 13px; }
+  .said p { margin: 0; }
+  .capsule { position: relative; display: flex; align-items: center; gap: 12px; height: 64px; padding: 0 8px 0 10px; border-radius: 32px; cursor: text; }
+  .capsule:focus-within { box-shadow: 0 0 0 2px rgba(47, 107, 234, 0.45), var(--shadow); }
+  .capsule > :not(.vglow) { position: relative; z-index: 1; }
+  .capsule__orb { width: 46px; height: 46px; flex: none; display: grid; place-items: center; }
+  .capsule__input { flex: 1; min-width: 0; height: 44px; border: 0; outline: none; background: transparent; font-size: 15px; font-weight: 500; color: var(--ink); }
+  .capsule__input::placeholder { color: var(--ink-2); }
+  /* the round button: the microphone. It is black, and blue with a pulsing ring while a talk is going. */
+  .capsule__mic { width: 48px; height: 48px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: #fff; transition: background 0.2s; }
+  .capsule__mic--send { background: var(--blue); }
+  #text:placeholder-shown ~ #send { display: none; }          /* Send shows once there is something to send */
+  /* The talk code writes "Talk", "Connecting ..." or "End talk" into #mic. Those words stay for screen readers;
+     what you see is the microphone drawn over them. */
+  #mic { font-size: 0; position: relative; isolation: isolate; }
+  #mic::before { content: ""; position: absolute; left: 50%; top: 50%; margin: -11px; width: 22px; height: 22px; background: currentColor;   /* pinned to the middle: the hidden word must not push it */
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='11.5' rx='3'/%3E%3Cpath d='M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='11.5' rx='3'/%3E%3Cpath d='M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21'/%3E%3C/svg%3E") center / contain no-repeat; }
+  #mic[data-doing="listening"] { color: #fff; background: #2f6bff; }
+  #mic[data-doing="listening"]::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 50%; background: rgba(47, 107, 255, 0.45);
+    animation: mic-ring 1.4s ease-out infinite; pointer-events: none; }
+  @keyframes mic-ring { from { transform: scale(1); opacity: 0.9; } to { transform: scale(1.45); opacity: 0; } }
+  #mic[data-ready="1"]:not(.on) { box-shadow: 0 0 0 2.5px #2f6bff; }      /* a talk is connected, the microphone is closed */
+  #mic[data-doing="connecting"] { color: #8fb2ff; }
+  #mic[data-doing="connecting"]::after { content: ""; position: absolute; inset: 2px; border-radius: 50%; border: 2px solid transparent; border-top-color: currentColor;
+    animation: mic-turn 0.9s linear infinite; pointer-events: none; }
+  @keyframes mic-turn { to { transform: rotate(360deg); } }
+  /* the voice glow: three soft pools of colour along the bottom edge of the bar. Faint and breathing when quiet,
+     brighter while a talk is going, sweeping side to side while Tron is busy. */
+  .vglow { position: absolute; inset: 0; z-index: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
+  .vglow i { position: absolute; bottom: -15px; width: 96px; height: 20px; border-radius: 50%; filter: blur(7px); opacity: 0; transform-origin: 50% 100%; transition: opacity 0.25s; }   /* dark unless you are speaking */
+  .vglow i:nth-child(1) { left: calc(50% - 112px); background: rgba(110, 150, 255, 0.9); }
+  .vglow i:nth-child(2) { left: calc(50% - 48px); background: rgba(245, 110, 170, 0.95); animation-delay: -1.6s; }
+  .vglow i:nth-child(3) { left: calc(50% + 16px); background: rgba(255, 160, 110, 0.9); animation-delay: -3.2s; }
+  @keyframes glow-breathe { 0%, 100% { transform: scale(0.92); } 50% { transform: scale(1.08); } }
+  [data-voice="on"] > .vglow i { opacity: 0.85; animation: glow-talk 1.3s ease-in-out infinite; }      /* the microphone is open and hears you */
+  @keyframes glow-talk { 0%, 100% { transform: scale(1.1, 1); } 50% { transform: scale(1.5, 2.6); } }
+  @keyframes glow-sweep { 0%, 100% { transform: translateX(-150px); } 50% { transform: translateX(150px); } }
+  :root[data-theme="dark"] .vglow i { mix-blend-mode: screen; }
+
+  /* ---- the telemetry strip along the bottom: icon, small label, value; hairlines between; Manual control at the right ---- */
+  .strip { position: absolute; left: 0; right: 0; bottom: 0; height: 76px; z-index: 2; display: flex; align-items: center; justify-content: center; padding: 0 220px;
+           background: rgba(255, 255, 255, 0.95); border-top: 1px solid rgba(22, 32, 54, 0.06); box-shadow: 0 -8px 30px rgba(28, 44, 80, 0.06);
+           -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+  .tele__item { display: flex; align-items: center; justify-content: center; gap: 9px; flex: 0 0 auto; padding: 0 14px; }   /* six readings: each as wide as its own text */
+  .tele__item + .tele__item { border-left: 1px solid var(--hair); }
+  .tele__item svg { flex: none; color: #2a3245; }
+  .tele__label { display: block; font-size: 11.5px; color: var(--ink-3); line-height: 1.2; }
+  .tele__value { display: block; min-width: 3.4em; font: 500 16px/1.25 var(--font-display); color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tele__value--battery { transition: color 0.6s ease; }
+  .strip__manual { position: absolute; right: var(--gut); top: 50%; translate: 0 -50%; height: 42px; display: flex; align-items: center; gap: 9px; padding: 0 18px 0 14px;
+                   border-radius: 999px; font-size: 14px; font-weight: 600; color: #fff; background: #111318;
+                   box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.82), 0 0 0 1.5px #111318, 0 4px 14px rgba(10, 14, 24, 0.24); transition: background 0.15s, transform 0.12s; }
+  .strip__manual:hover { background: #262a33; }
+  /* the two buttons at the right end of the strip: Conversation, then who is flying */
+  .strip__right { position: absolute; right: var(--gut); top: 50%; translate: 0 -50%; display: flex; gap: 10px; }
+  .strip__right .strip__manual { position: static; translate: none; }
+  .strip__right .strip__talk:not(.on), :root[data-theme="dark"] .strip__right .strip__talk:not(.on) { color: var(--ink); background: var(--field); box-shadow: none; }   /* quiet until it is on, then blue */
+  .strip__right .strip__talk:not(.on):hover, :root[data-theme="dark"] .strip__right .strip__talk:not(.on):hover { background: rgba(128, 128, 128, 0.24); }
+  .strip.tele { justify-content: flex-start; padding: 0 0 0 var(--gut); }      /* the readings start at the left, clear of the buttons */
+  @media (max-width: 1280px) { .strip__right .strip__manual { padding: 0 12px; } .strip__right .strip__manual span { display: none; } }
+  .strip__manual:active { transform: scale(0.97); }
+  .strip__manual.on, :root[data-theme="dark"] .strip__manual.on { color: #fff; background: #4c7de6; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.82), 0 0 0 1.5px #4c7de6, 0 4px 14px rgba(76, 125, 230, 0.4); }
+
+  /* ---- the other tabs lie over the map, under the top bar ---- */
+  .screen { position: absolute; inset: 0; z-index: 4; display: none; background: var(--page); }
+  .screen.is-on { display: block; }
+  .screen--frame { top: var(--bar); }
+  .screen iframe { width: 100%; height: 100%; border: 0; display: block; }
+
+  /* ---- Chat: a plain chatbot on white. Tron's words beside his orb, yours in grey bubbles on the right,
+          the composer at the foot. The raw trace is a panel on the right that can be closed. ---- */
+  .chat.is-on { display: flex; background: #fff; }
+  .chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .chat-list { flex: 1; min-height: 0; margin-top: var(--bar); overflow-y: auto; scrollbar-gutter: stable;
+               -webkit-mask-image: linear-gradient(transparent, #000 28px); mask-image: linear-gradient(transparent, #000 28px); }
+  .chat-col { max-width: 720px; margin: 0 auto; padding: 28px 24px 28px; display: grid; gap: 22px; }
+  .chat-msg { display: flex; gap: 14px; }
+  .chat-msg.is-new { animation: chat-in 0.25s ease-out; }
+  @keyframes chat-in { from { opacity: 0; transform: translateY(4px); } }
+  .chat-msg--run { margin-top: -10px; }
+  .chat-msg__body { flex: 1; min-width: 0; display: grid; gap: 10px; }
+  .joey-orb { display: inline-grid; place-items: center; flex: none; line-height: 0; }
+  .chat-msg .joey-orb { align-self: flex-start; margin-top: -2px; }
+  .chat-ava-gap { width: 32px; flex: none; }
+  .chat-text { padding-top: 3px; font-size: 15.5px; line-height: 1.6; color: #1b2130; overflow-wrap: anywhere; }
+  .chat-text p { margin: 0; }
+  .chat-text p + p { margin-top: 6px; }
+  .chat-msg--pilot { flex-direction: column; align-items: flex-end; gap: 4px; }
+  .chat-msg--pilot .chat-bubble { max-width: 75%; padding: 10px 16px; border-radius: 20px; font-size: 15.5px; line-height: 1.5; color: #1b2130; background: #f1f2f5; overflow-wrap: anywhere; }
+  .chat-via { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ink-3); }
+  .chat-none { margin: 0; font-size: 15.5px; color: var(--ink-3); }
+  /* "Tron is thinking", with a light running across the words */
+  .chat-think__head { padding-top: 5px; font-size: 15.5px; line-height: 1.4; }
+  .chat-shine { background: linear-gradient(110deg, #4b5366 35%, #c5cad6 50%, #4b5366 65%) 0 0 / 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+                animation: chat-shine 2s linear infinite; }
+  @keyframes chat-shine { from { background-position: 125% 0; } to { background-position: -125% 0; } }
+  /* the composer */
+  .chat-foot { flex: none; padding: 8px 24px 18px; background: linear-gradient(rgba(255, 255, 255, 0), #fff 30%); }
+  .chat-compose { position: relative; overflow: hidden; max-width: 720px; margin: 0 auto; display: flex; align-items: center; gap: 6px; padding: 7px 7px 7px 18px; border-radius: 26px;
+                  background: #fff; border: 1px solid #e1e4ea; box-shadow: 0 2px 10px rgba(20, 30, 50, 0.05); transition: border-color 0.15s, box-shadow 0.15s; }
+  .chat-compose:focus-within { border-color: #c9cfda; box-shadow: 0 2px 14px rgba(20, 30, 50, 0.08); }
+  .chat-compose > :not(.vglow) { position: relative; z-index: 1; }
+  .chat-compose input { flex: 1; min-width: 0; height: 38px; border: 0; outline: 0; background: none; font-size: 15.5px; color: #1b2130; }
+  .chat-compose input::placeholder { color: #8a91a0; }
+  .chat-mic, .chat-send { width: 40px; height: 40px; flex: none; border-radius: 50%; display: grid; place-items: center; transition: background 0.15s, color 0.15s; }
+  .chat-mic { color: #4b5366; }
+  .chat-mic:hover { background: #f1f2f5; }
+  .chat-mic[aria-pressed="true"] { color: #fff; background: #4c7de6; }
+  .chat-send { color: #fff; background: #111318; }
+  .chat-send:hover:not(:disabled) { background: #2a2e38; }
+  .chat-send:disabled { background: #e3e5ea; color: #fff; cursor: default; }
+  /* the trace: every step the bridge logged, newest at the bottom */
+  .trace-pane { flex: none; width: min(440px, 38vw); margin-top: var(--bar); display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--surface-2); }
+  .trace-pane header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 10px 6px 18px; }
+  .trace-pane header button, .trace-open { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-2); }
+  .trace-pane header button:hover, .trace-open:hover { background: var(--field); }
+  .trace-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 18px 18px; }
+  #trace { font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; color: var(--ink-2); }
+  .trace-open { position: absolute; right: var(--gut); top: calc(var(--bar) + 10px); display: none; }
+  .chat.no-trace .trace-pane { display: none; }
+  .chat.no-trace .trace-open { display: grid; }
+
+  /* ---- dark: the same layout at night (from dark.css). The black accents turn white. ---- */
+  :root[data-theme="dark"] .theme-toggle { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16); }
+  :root[data-theme="dark"] .cd-bar { background: #0f1218; border-bottom-color: rgba(255, 255, 255, 0.07); box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35); }
+  :root[data-theme="dark"] .cd-logo { color: #f2f4f8; }
+  :root[data-theme="dark"] .cd-tabs { background: #1b1f28; }
+  :root[data-theme="dark"] .cd-tab { color: #a3abbb; }
+  :root[data-theme="dark"] .cd-tab:not(.is-on):hover { background: rgba(255, 255, 255, 0.07); color: var(--ink); }
+  :root[data-theme="dark"] .cd-tabs__pill { background: #f4f5f7; box-shadow: inset 0 0 0 2px rgba(15, 18, 24, 0.85), 0 0 0 1.5px #f4f5f7, 0 4px 14px rgba(0, 0, 0, 0.45); }
+  :root[data-theme="dark"] .cd-tab.is-on { color: #0f1218; }
+  :root[data-theme="dark"] .cd-tab:focus-visible { outline-color: #f4f5f7; }
+  :root[data-theme="dark"] .layers-pick { --layers-fill: #1d222c; }
+  :root[data-theme="dark"] .look-tile img { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08); }
+  :root[data-theme="dark"] .map { background: #12161d; }
+  :root[data-theme="dark"] .map .maplibregl-ctrl-attrib { background: rgba(20, 24, 32, 0.75); color: #aab2c2; }
+  :root[data-theme="dark"] .map .maplibregl-ctrl-attrib a { color: #aab2c2; }
+  :root[data-theme="dark"] .mk-offer__name { background: rgba(24, 28, 37, 0.92); color: var(--ink); }
+  :root[data-theme="dark"] .mk-offer__n { background: #1d222c; color: var(--ink); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45), inset 0 0 0 2px #eef1f6; }
+  :root[data-theme="dark"] .mk-offer--best .mk-offer__n { background: #4c7de6; color: #fff; box-shadow: 0 2px 12px rgba(76, 125, 230, 0.5), inset 0 0 0 2px #fff; }
+  :root[data-theme="dark"] .fbar h2 { color: var(--ink); }
+  :root[data-theme="dark"] .fbar__empty { background: rgba(255, 255, 255, 0.05); }
+  :root[data-theme="dark"] .ag-step__dot { background: #1d222c; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.2); }
+  :root[data-theme="dark"] .ag-step:not(:last-child)::before { background: rgba(122, 165, 255, 0.22); }
+  :root[data-theme="dark"] .ag-found__list button:hover { background: rgba(76, 125, 230, 0.18); }
+  :root[data-theme="dark"] .rail { background: linear-gradient(180deg, rgba(30, 36, 48, 0.94), rgba(23, 27, 36, 0.94) 38%, rgba(21, 25, 33, 0.94));
+                                   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.07); }
+  :root[data-theme="dark"] .rail__btn { color: #e6e9ef; background: #262b36; }
+  :root[data-theme="dark"] .rail__btn:hover { background: #2f3542; }
+  :root[data-theme="dark"] .rail__btn--stop { background: #e5484d; }
+  :root[data-theme="dark"] .rail__btn--stop:hover { background: #d83b40; }
+  :root[data-theme="dark"] .rail__btn.rail__btn--takeoff { background: #4c7de6; color: #fff; }
+  :root[data-theme="dark"] .rail__btn.rail__btn--resume { background: #22a35a; color: #fff; }
+  :root[data-theme="dark"] .rail__btn:focus-visible { outline-color: #f4f5f7; }
+  :root[data-theme="dark"] .zoom button { color: #dfe3ea; }
+  :root[data-theme="dark"] .zoom button:hover { background: rgba(255, 255, 255, 0.06); }
+  :root[data-theme="dark"] .capsule__mic { color: #0f1218; }
+  :root[data-theme="dark"] .capsule__mic--send, :root[data-theme="dark"] #mic[data-doing="listening"] { color: #fff; }
+  :root[data-theme="dark"] .strip { background: rgba(15, 18, 24, 0.95); border-top-color: rgba(255, 255, 255, 0.06); box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.3); }
+  :root[data-theme="dark"] .tele__item svg { color: #c9cfda; }
+  :root[data-theme="dark"] .strip__manual { color: #0f1218; background: #f4f5f7; box-shadow: inset 0 0 0 2px rgba(15, 18, 24, 0.85), 0 0 0 1.5px #f4f5f7, 0 4px 14px rgba(0, 0, 0, 0.4); }
+  :root[data-theme="dark"] .strip__manual:hover { background: #e2e5eb; }
+  :root[data-theme="dark"] .chat.is-on { background: #0b0d12; }
+  :root[data-theme="dark"] .chat-text { color: #e6e9ef; }
+  :root[data-theme="dark"] .chat-msg--pilot .chat-bubble { color: #eef1f6; background: #1d222c; }
+  :root[data-theme="dark"] .chat-shine { background-image: linear-gradient(110deg, #aab2c2 35%, #ffffff 50%, #aab2c2 65%); }
+  :root[data-theme="dark"] .chat-foot { background: linear-gradient(rgba(11, 13, 18, 0), #0b0d12 30%); }
+  :root[data-theme="dark"] .chat-compose { background: #141821; border-color: rgba(255, 255, 255, 0.1); box-shadow: 0 2px 14px rgba(0, 0, 0, 0.35); }
+  :root[data-theme="dark"] .chat-compose:focus-within { border-color: rgba(255, 255, 255, 0.2); }
+  :root[data-theme="dark"] .chat-compose input { color: #eef1f6; }
+  :root[data-theme="dark"] .chat-compose input::placeholder { color: #7d8698; }
+  :root[data-theme="dark"] .chat-mic { color: #c9cfda; }
+  :root[data-theme="dark"] .chat-mic:hover { background: rgba(255, 255, 255, 0.07); }
+  :root[data-theme="dark"] .chat-mic[aria-pressed="true"] { color: #fff; background: #4c7de6; }
+  :root[data-theme="dark"] .chat-send { color: #0f1218; background: #f4f5f7; }
+  :root[data-theme="dark"] .chat-send:hover:not(:disabled) { background: #e2e5eb; }
+  :root[data-theme="dark"] .chat-send:disabled { background: #262b36; color: #5a6274; }
+  :root[data-theme="dark"] .trace-pane { background: #0f1218; }
+
+  /* ---- small windows ---- */
+  @media (max-height: 760px) { .rail { top: calc(var(--below) + 8px); transform: none; } }      /* short: the rail moves up under the bar */
+  @media (max-width: 1180px) { .fly-left { width: 264px; } }
+  @media (max-width: 1000px) { .cd-logo .tron-fly-word, .cd-logo__model { display: none; } }
+  @media (max-width: 900px) {
+    .cd-tab { min-width: 0; padding: 0 14px; }
+    .strip { padding: 0 70px; }
+    .strip .tele__label { display: none; }
+    .strip__manual { padding: 0 12px; }
+    .strip__manual span { display: none; }
+    .trace-pane { display: none; }
+  }
+  @media (max-width: 640px) { .cd-logo { display: none; } .cd-tabs { left: 0; transform: none; } .fly-left { width: 220px; } }
+  @media (prefers-reduced-transparency: reduce) { .strip, .rail { background: var(--panel-solid); -webkit-backdrop-filter: none; backdrop-filter: none; } }
+</style>
+</head>
+<body data-tab="fly">
+<div class="cd">
+  <main class="cd-main">
+
+    <!-- ============ Fly: the map, and everything that floats on it ============ -->
+    <div class="plan plan--fly">
+      <div class="map-wrap" id="map-wrap"><div class="map" id="map"></div></div>
+
+      <div class="fly-left">
+        <!-- TRON Fly shows the drone's camera here. The S500 has no camera yet, so this only says so. -->
+        <div class="pip--none glass" role="note">
+          <svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6.5l1-1.7h4.2l1.6 2.2h2A1.7 1.7 0 0 1 20 8.7v8.6M17.5 19.5H5.7A1.7 1.7 0 0 1 4 17.8V8.2a1.7 1.7 0 0 1 1.7-1.7h.8M4 4l16 16"/><path d="M9.6 10.8a3.3 3.3 0 0 0 4.6 4.6"/></svg>
+          No camera on this drone yet
+        </div>
+        <!-- the plan: the step being flown, the steps waiting, and the places Tron found to choose from -->
+        <aside class="fbar glass" id="plan-card" aria-label="Plan" hidden>
+          <div class="eyebrow">Flying now</div>
+          <h2 id="running">nothing</h2>
+          <div class="eyebrow">Waiting</div>
+          <div id="queue"></div>
+          <div id="options"></div>
+        </aside>
+      </div>
+
+      <div class="tool-hint glass" id="hint" role="status">W A S D move · Q E turn · R F up, down · Space hold · H home · L land · Esc stops</div>
+
+      <!-- the flight buttons. Stop is the red one on top; Esc does the same from anywhere. -->
+      <div class="rail" role="toolbar" aria-label="Flight controls">
+        <button class="rail__btn rail__btn--stop" id="stop" data-tip="Stop (Esc)" aria-label="Stop (Esc)"><span class="rail__square"></span></button>
+        <button class="rail__btn rail__btn--takeoff" data-command="takeoff" data-inputs='{"alt_m": 5}' data-tip="Take off 5 m" aria-label="Take off 5 m">
+          <svg class="i" width="26" height="26" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true"><path d="M12 15.4V5.4M8.4 8.9 12 5.4l3.6 3.5"/><path d="M10.4 14.1C7 14.5 4.9 15.4 4.9 16.5c0 1.4 3.2 2.5 7.1 2.5s7.1-1.1 7.1-2.5c0-1.1-2.1-2-5.5-2.4"/></svg>
+        </button>
+        <button class="rail__btn" data-command="land" data-tip="Land" aria-label="Land">
+          <svg class="i" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5.5 20h13"/></svg>
+        </button>
+        <button class="rail__btn" data-command="return_home" data-tip="Return home" aria-label="Return home">
+          <svg class="i" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 11.5 12 4l8.5 7.5M6 9.6V20h12V9.6M16.6 5.6v2.6"/><rect x="10.2" y="14.6" width="3.6" height="5.4" rx=".5" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button class="rail__btn" id="resume" data-tip="Resume plan" aria-label="Resume plan">
+          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.8v12.4a1 1 0 0 0 1.5.86l10-6.2a1 1 0 0 0 0-1.72l-10-6.2a1 1 0 0 0-1.5.86Z" fill="currentColor"/></svg>
+        </button>
+      </div>
+
+      <div class="mapctl">
+        <button class="round" id="recenter" aria-label="Back to the drone" title="Back to the drone">
+          <svg class="i" width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2.5V5M12 19v2.5M2.5 12H5M19 12h2.5"/></svg>
+        </button>
+        <div class="zoom glass">
+          <button id="zoom-in" aria-label="Zoom in" title="Zoom in"><svg class="i" width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button id="zoom-out" aria-label="Zoom out" title="Zoom out"><svg class="i" width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+        </div>
+      </div>
+
+      <!-- Tron's last words, and the capsule you talk to him through: his orb, where you type, Send, and the microphone -->
+      <div class="capsule-wrap">
+        <div class="said glass" id="said"></div>
+        <div class="capsule glass" id="capsule">
+          <span class="vglow" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="joey-orb capsule__orb" aria-hidden="true"><canvas id="orb" style="width:46px;height:46px"></canvas></span>
+          <input class="capsule__input" id="text" placeholder="Tell Tron where to fly" autocomplete="off" enterkeyhint="send" aria-label="Ask Tron">
+          <button class="capsule__mic capsule__mic--send" id="send" aria-label="Send to Tron" title="Send">
+            <svg class="i" width="20" height="20" viewBox="0 0 24 24" stroke-width="2.4" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+          </button>
+          <button class="capsule__mic" id="mic" title="Talk to Tron">Talk</button>
+        </div>
+      </div>
+
+      <footer class="strip tele" aria-label="Telemetry">
+        <div class="tele__item"><svg class="i" width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 19 6v5.5c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6Z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg>
+          <div><span class="tele__label">Flight mode</span><span class="tele__value" id="mode">...</span></div></div>
+        <div class="tele__item"><svg class="i" width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12 6-6 6 6M6 18l6-6 6 6"/></svg>
+          <div><span class="tele__label">Altitude</span><span class="tele__value" id="alt">0 m</span></div></div>
+        <div class="tele__item"><svg class="i" width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 16.5a8.5 8.5 0 1 1 15.6 0"/><path d="m12 13 3.5-4"/><circle cx="12" cy="13.2" r="1.3" fill="currentColor"/></svg>
+          <div><span class="tele__label">Speed</span><span class="tele__value" id="speed">–</span></div></div>
+        <div class="tele__item"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="7" width="17" height="10" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="20.4" y="10.2" width="1.8" height="3.6" rx=".8" fill="currentColor"/><rect id="battery-fill" x="4.5" y="9" height="6" rx="1.3" style="width:1.5px;transition:width 0.6s ease, fill 0.6s ease"/></svg>
+          <div><span class="tele__label">Battery</span><span class="tele__value tele__value--battery" id="battery">0%</span></div></div>
+        <div class="tele__item"><svg class="i" width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7.5"/><path d="M12 9v4l2.5 1.5M9.5 2.5h5"/></svg>
+          <div><span class="tele__label">Flight time</span><span class="tele__value" id="flighttime">00:00:00</span></div></div>
+        <div class="tele__item"><svg class="i" width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="18" r="2"/><circle cx="18.5" cy="6" r="2"/><path d="M7.5 18H14a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h6.5"/></svg>
+          <div><span class="tele__label">Distance</span><span class="tele__value" id="distance">0.0 m</span></div></div>
+        <div class="tele__item"><svg class="i" width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m15.4 8.6-2 4.8-4.8 2 2-4.8Z"/></svg>
+          <div><span class="tele__label">Heading</span><span class="tele__value" id="heading">0°</span></div></div>
+<div class="strip__right">
+        <!-- Conversation: the microphone stays open, so you can talk without holding Space -->
+        <button class="strip__manual strip__talk" id="conversation" aria-pressed="false" title="Keep the microphone open, so you can talk without holding Space">
+          <svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 3.5V16h0A2.5 2.5 0 0 1 4 13.5Z"/><path d="M8.5 10h7"/></svg>
+          <span>Conversation</span>
+        </button>
+        <button class="strip__manual" id="manual">
+          <svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.2 7.5h9.6a4.2 4.2 0 0 1 4.1 3.4l.9 4.6a2.5 2.5 0 0 1-4.3 2.2l-2.2-2.3H8.7l-2.2 2.3a2.5 2.5 0 0 1-4.3-2.2l.9-4.6a4.2 4.2 0 0 1 4.1-3.4Z"/><path d="M7.5 10.2v3M6 11.7h3"/><circle cx="16.2" cy="10.9" r=".9" fill="currentColor" stroke="none"/><circle cx="17.9" cy="12.8" r=".9" fill="currentColor" stroke="none"/></svg>
+          <span>AI control</span>
+        </button>
+        </div>
+      </footer>
+    </div>
+
+    <!-- ============ Chat: the whole conversation, and the raw trace ============ -->
+    <div class="screen chat" id="screen-chat">
+      <div class="chat-main">
+        <div class="chat-list" role="log" aria-label="Conversation with Tron"><div class="chat-col" id="chat"></div></div>
+        <div class="chat-foot">
+          <form class="chat-compose" id="chat-form">
+            <span class="vglow" aria-hidden="true"><i></i><i></i><i></i></span>
+            <input id="chat-text" placeholder="Message Tron" aria-label="Message Tron" autocomplete="off" enterkeyhint="send">
+            <button type="button" class="chat-mic" id="chat-mic" aria-label="Talk to Tron" title="Talk to Tron" aria-pressed="false">
+              <svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+            </button>
+            <button type="submit" class="chat-send" id="chat-send" aria-label="Send" title="Send" disabled>
+              <svg class="i" width="18" height="18" viewBox="0 0 24 24" stroke-width="2.4" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+            </button>
+          </form>
+        </div>
+      </div>
+      <aside class="trace-pane" aria-label="Trace">
+        <header><span class="eyebrow">Trace: every step, as it happens</span>
+          <button id="trace-close" aria-label="Hide the trace" title="Hide the trace"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button></header>
+        <div class="trace-scroll"><pre id="trace"></pre></div>
+      </aside>
+      <button class="trace-open" id="trace-open" aria-label="Show the trace" title="Show the trace"><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+    </div>
+
+    <!-- ============ Workflow (the builder) and Activity (each request drawn as boxes): other pages, loaded on first click ============ -->
+    <div class="screen screen--frame" id="screen-builder"><iframe id="builderframe" title="Workflow builder"></iframe></div>
+    <div class="screen screen--frame" id="screen-dev"><iframe id="devframe" title="Activity view"></iframe></div>
+  </main>
+
+  <!-- ============ the top bar ============ -->
+  <div class="cd-bar"></div>
+  <header class="cd-top">
+    <div class="cd-logo" aria-label="TRON Fly, S500">
+      <svg class="tron-wordmark" viewBox="0 0 1948.4 362.9" height="16" width="85.9" role="img" aria-label="TRON">
+        <g transform="translate(-4.641703,367.067677) scale(0.100000,-0.100000)" fill="currentColor"><path d="M11901 3659 c-602 -63 -1145 -386 -1455 -867 -257 -397 -338 -902 -221 -1372 168 -671 796 -1224 1533 -1349 1070 -182 2126 496 2304 1479 31 176 32 462 0 635 -172 942 -1113 1583 -2161 1474z m419 -414 c499 -59 897 -323 1124 -746 111 -206 150 -370 150 -624 0 -267 -44 -446 -160 -649 -484 -848 -1649 -1023 -2351 -353 -302 289 -433 610 -420 1027 27 829 790 1448 1657 1345z"/><path d="M312 3631 c-139 -4 -257 -12 -261 -17 -14 -14 8 -201 30 -261 23 -60 82 -117 138 -133 55 -15 3122 -14 3172 2 56 16 113 69 138 127 22 51 50 245 38 258 -4 3 -31 10 -60 15 -66 11 -2854 18 -3195 9z"/><path d="M5000 3630 c-85 -4 -167 -8 -182 -9 -33 -1 -35 -27 -18 -168 15 -117 41 -169 105 -209 28 -18 77 -19 1200 -24 l1170 -5 69 -27 c227 -88 366 -285 366 -522 0 -237 -126 -430 -349 -534 -135 -62 -116 -61 -1310 -62 -1060 0 -1086 0 -1126 -20 -86 -42 -80 35 -82 -1005 -2 -576 1 -926 7 -935 8 -12 39 -15 178 -15 167 0 169 0 210 27 81 54 77 15 79 718 1 344 2 660 2 703 l1 77 666 0 666 0 22 -27 c11 -15 52 -67 89 -117 37 -50 99 -131 137 -181 38 -49 109 -143 157 -207 49 -64 144 -190 213 -279 69 -89 179 -233 245 -320 271 -356 282 -368 356 -390 39 -11 469 -1 490 12 16 10 -47 93 -999 1323 -84 109 -156 204 -158 211 -4 8 17 14 68 18 243 22 506 141 683 309 170 160 260 340 287 565 61 527 -305 993 -856 1088 -95 16 -2039 20 -2386 5z"/><path d="M16018 3621 c-46 -10 -67 -27 -85 -68 -21 -52 -19 -3288 2 -3340 38 -91 87 -112 257 -113 130 0 162 6 191 35 16 15 17 126 17 1401 0 761 3 1384 8 1383 4 0 54 -53 112 -116 58 -63 179 -195 270 -292 91 -97 235 -253 320 -346 162 -178 286 -311 635 -685 196 -209 517 -554 963 -1035 348 -375 340 -370 587 -370 176 0 205 8 225 61 16 40 12 3370 -3 3413 -23 66 -50 76 -210 76 -163 0 -205 -14 -239 -75 -17 -33 -18 -93 -18 -1409 l0 -1375 -41 39 c-23 22 -190 198 -372 390 -182 193 -453 478 -602 635 -148 157 -295 312 -326 345 -30 33 -190 204 -355 380 -164 176 -427 458 -582 625 -422 454 -407 442 -602 446 -63 2 -132 -1 -152 -5z"/><path d="M1683 2933 c-69 -5 -109 -42 -119 -109 -13 -88 2 -2693 16 -2709 20 -24 291 -21 345 4 46 21 79 54 94 94 8 20 11 432 11 1330 0 1272 -1 1303 -20 1334 -10 17 -27 36 -37 41 -21 11 -213 21 -290 15z"/></g>
+      </svg>
+      <svg class="tron-fly-word" viewBox="0 0 454.8 269.6" height="13" width="21.9" aria-hidden="true">
+        <defs>
+          <clipPath id="fly-letters" transform="translate(-112.500000,360.852524) scale(0.100000,-0.100000)"><path d="M3294 3598 c-10 -16 -6 -2080 4 -2090 12 -11 161 -13 172 -2 7 7 9 357 8 1055 l-3 1044 -87 3 c-62 2 -89 -1 -94 -10z"/><path d="M1635 3580 l-510 -5 0 -1035 0 -1035 84 -3 c50 -2 88 1 95 8 7 7 11 155 12 445 1 238 5 443 9 454 6 21 11 21 443 23 240 1 462 2 492 2 77 1 80 5 80 91 0 61 -3 76 -17 83 -10 5 -236 10 -503 11 -448 1 -486 3 -498 19 -11 13 -12 91 -9 381 4 333 6 365 22 377 13 10 132 13 542 14 289 0 530 3 534 6 5 3 9 39 9 79 0 94 -2 96 -157 93 -65 -2 -347 -5 -628 -8z"/><path d="M4323 2983 c-27 -10 -11 -63 98 -316 17 -40 36 -85 43 -102 7 -16 23 -57 36 -90 46 -122 59 -153 118 -295 59 -139 184 -452 223 -554 10 -27 23 -54 29 -60 15 -15 12 -64 -5 -94 -23 -44 -85 -191 -122 -292 -19 -52 -48 -127 -65 -167 -38 -93 -32 -104 55 -99 58 3 63 5 98 46 49 56 133 227 203 410 113 298 144 377 171 435 15 33 78 186 140 340 147 364 180 443 220 540 18 44 36 91 40 105 4 14 23 58 42 98 44 94 39 102 -66 102 -93 0 -115 -13 -135 -78 -20 -62 -53 -148 -119 -312 -30 -74 -69 -173 -86 -220 -18 -47 -66 -168 -108 -270 -41 -102 -84 -211 -95 -242 -28 -79 -68 -88 -81 -18 -4 16 -22 63 -42 104 -19 41 -35 77 -35 81 0 4 -6 21 -14 38 -25 55 -46 108 -101 257 -30 80 -77 201 -105 270 -28 69 -66 168 -84 220 -40 115 -60 156 -81 164 -19 7 -154 7 -172 -1z"/></clipPath>
+          <!-- a blue gleam that runs across the letters every 3 seconds -->
+          <linearGradient id="fly-sheen" gradientUnits="userSpaceOnUse" x1="-200" y1="0" x2="0" y2="0" gradientTransform="skewX(-20)">
+            <stop offset="0" stop-color="#4c7de6" stop-opacity="0"/><stop offset="0.3" stop-color="#4c7de6" stop-opacity="0.95"/>
+            <stop offset="0.5" stop-color="#8fb2ff" stop-opacity="1"/><stop offset="0.7" stop-color="#4c7de6" stop-opacity="0.95"/>
+            <stop offset="1" stop-color="#4c7de6" stop-opacity="0"/>
+            <animateTransform attributeName="gradientTransform" type="translate" additive="sum" dur="3s" repeatCount="indefinite"
+              values="0 0; 680 0; 680 0" keyTimes="0; 0.43; 1" calcMode="spline" keySplines="0.4 0 0.2 1; 0 0 1 1"/>
+          </linearGradient>
+        </defs>
+        <g transform="translate(-112.500000,360.852524) scale(0.100000,-0.100000)" fill="currentColor"><path d="M3294 3598 c-10 -16 -6 -2080 4 -2090 12 -11 161 -13 172 -2 7 7 9 357 8 1055 l-3 1044 -87 3 c-62 2 -89 -1 -94 -10z"/><path d="M1635 3580 l-510 -5 0 -1035 0 -1035 84 -3 c50 -2 88 1 95 8 7 7 11 155 12 445 1 238 5 443 9 454 6 21 11 21 443 23 240 1 462 2 492 2 77 1 80 5 80 91 0 61 -3 76 -17 83 -10 5 -236 10 -503 11 -448 1 -486 3 -498 19 -11 13 -12 91 -9 381 4 333 6 365 22 377 13 10 132 13 542 14 289 0 530 3 534 6 5 3 9 39 9 79 0 94 -2 96 -157 93 -65 -2 -347 -5 -628 -8z"/><path d="M4323 2983 c-27 -10 -11 -63 98 -316 17 -40 36 -85 43 -102 7 -16 23 -57 36 -90 46 -122 59 -153 118 -295 59 -139 184 -452 223 -554 10 -27 23 -54 29 -60 15 -15 12 -64 -5 -94 -23 -44 -85 -191 -122 -292 -19 -52 -48 -127 -65 -167 -38 -93 -32 -104 55 -99 58 3 63 5 98 46 49 56 133 227 203 410 113 298 144 377 171 435 15 33 78 186 140 340 147 364 180 443 220 540 18 44 36 91 40 105 4 14 23 58 42 98 44 94 39 102 -66 102 -93 0 -115 -13 -135 -78 -20 -62 -53 -148 -119 -312 -30 -74 -69 -173 -86 -220 -18 -47 -66 -168 -108 -270 -41 -102 -84 -211 -95 -242 -28 -79 -68 -88 -81 -18 -4 16 -22 63 -42 104 -19 41 -35 77 -35 81 0 4 -6 21 -14 38 -25 55 -46 108 -101 257 -30 80 -77 201 -105 270 -28 69 -66 168 -84 220 -40 115 -60 156 -81 164 -19 7 -154 7 -172 -1z"/></g>
+        <rect class="tron-fly-word__sheen" x="0" y="0" width="454.8" height="269.6" fill="url(#fly-sheen)" clip-path="url(#fly-letters)"/>
+      </svg>
+      <span class="cd-logo__model">S500</span>
+    </div>
+    <nav class="cd-tabs" id="tabs" aria-label="TRON Fly">
+      <span class="cd-tabs__pill" id="pill" aria-hidden="true"></span>
+      <button class="cd-tab tab is-on" data-tab="fly">Fly</button>
+      <button class="cd-tab tab" data-tab="chat">Chat</button>
+      <button class="cd-tab tab" data-tab="builder">Workflow</button>
+      <button class="cd-tab tab" data-tab="dev">Activity</button>
+    </nav>
+    <div class="cd-top__right">
+      <span class="hover-beam"><button class="theme-toggle" id="theme" aria-label="Switch between light and dark" title="Light or dark">
+        <svg viewBox="0 0 240 240" fill="none" aria-hidden="true">
+          <g class="theme-toggle__core"><path d="M120 67.5C149.25 67.5 172.5 90.75 172.5 120C172.5 149.25 149.25 172.5 120 172.5" fill="white"/><path d="M120 67.5C90.75 67.5 67.5 90.75 67.5 120C67.5 149.25 90.75 172.5 120 172.5" fill="black"/></g>
+          <path class="theme-toggle__ring" fill="white" d="M120 3.75C55.5 3.75 3.75 55.5 3.75 120C3.75 184.5 55.5 236.25 120 236.25C184.5 236.25 236.25 184.5 236.25 120C236.25 55.5 184.5 3.75 120 3.75ZM120 214.5V172.5C90.75 172.5 67.5 149.25 67.5 120C67.5 90.75 90.75 67.5 120 67.5V25.5C172.5 25.5 214.5 67.5 214.5 120C214.5 172.5 172.5 214.5 120 214.5Z"/>
+        </svg>
+      </button></span>
+    </div>
+  </header>
+  <div class="top-round">
+    <!-- on Chat, Workflow and Activity the flight buttons are out of sight, so Stop sits here -->
+    <button class="gbtn gbtn--stop" id="stop-top" aria-label="Stop (Esc)" title="Stop (Esc)"><span class="rail__square"></span></button>
+    <!-- how the map looks: Satellite or Map -->
+    <div class="layers-pick" id="layers-pick">
+      <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="goo" x="-400%" y="-100%" width="900%" height="500%">
+        <feGaussianBlur in="SourceGraphic" stdDeviation="7"/><feColorMatrix values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -10"/></filter></svg>
+      <div class="layers-pick__liquid" aria-hidden="true"><i data-at="0"></i><i data-at="1"></i><i class="is-base"></i></div>
+      <div class="layers-pick__tiles" role="listbox" aria-label="Map style">
+        <button class="look-tile" role="option" data-at="0" data-look="satellite" tabindex="-1"><img src="/ui/look-satellite.jpg" alt="" draggable="false"><span>Satellite</span></button>
+        <button class="look-tile" role="option" data-at="1" data-look="map" tabindex="-1"><img id="look-map-img" src="/ui/look-map.jpg" alt="" draggable="false"><span>Map</span></button>
+      </div>
+      <span class="hover-beam"><button class="gbtn" id="layers" aria-label="Map style" title="Map style" aria-expanded="false">
+        <svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
+      </button></span>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = t => String(t).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const post = (path, data = {}) =>
+  fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json());
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;     // the person asked for less movement
+
+let manual = false;
+let busy = false;                     // a step is flying, or Tron has not answered yet: his orb shows it
+
+// ---- status, twice a second ----
+let lastPlan = "", lastState = 0;
+// the battery's colour by charge: green above half, yellow from a quarter, red below (as TRON Fly)
+const batteryTone = level => level > 50 ? { fill: "#22a35a", text: "#1a7f45" } : level >= 25 ? { fill: "#f2b705", text: "#9a6a00" } : { fill: "#e5484d", text: "#c62828" };
+// the mode pill's words and the colour of its dot: "ok" green, "wait" amber, "bad" red
+function showMode(text, dot) { $("mode").textContent = text; $("mode").style.color = dot === "ok" ? "" : "var(--red)"; }
+async function refresh() {
+  try {
+    const s = await (await fetch(window.tellVoice ? "/status?talking" : "/status")).json();
+    manual = s.control === "manual";
+    talkingSomewhere = s.talking;
+    if (s.connected) {
+      $("alt").textContent = s.altitude_m.toFixed(1) + " m";
+      const two = n => String(n).padStart(2, "0"), t = s.flight_s || 0;
+      $("flighttime").textContent = `${two(Math.floor(t / 3600))}:${two(Math.floor(t / 60) % 60)}:${two(t % 60)}`;
+      const far = s.distance_m || 0;
+      $("distance").textContent = far < 1000 ? far.toFixed(1) + " m" : (far / 1000).toFixed(2) + " km";
+      $("heading").textContent = s.heading + "°";
+      $("speed").textContent = s.speed_ms == null ? "–" : s.speed_ms.toFixed(1) + " m/s";    // the bridge has no speed yet
+      const tone = batteryTone(s.battery_pct);
+      $("battery").textContent = s.battery_pct + "%";
+      $("battery").style.color = tone.text;
+      $("battery-fill").style.width = Math.max(1.5, Math.min(1, s.battery_pct / 100) * 13) + "px";
+      $("battery-fill").style.fill = tone.fill;
+      showMode(s.mode + (s.armed ? " · flying" : " · on the ground"), "ok");
+    } else showMode("No telemetry", "wait");
+    // the plan card is only on screen when there is something in it
+    $("plan-card").hidden = !(s.running || s.waiting.length || s.paused || s.options.length);
+    $("running").textContent = s.running || "nothing";
+    $("queue").innerHTML = (s.waiting.length ? `<ol class="ag-trip__steps">` + s.waiting.map(w => `<li class="ag-step"><span class="ag-step__dot"></span><div class="ag-step__text"><b>${esc(w)}</b></div></li>`).join("") + "</ol>"
+                                             : `<p class="fbar__empty">nothing</p>`) + (s.paused ? `<div class="tag">Plan paused</div>` : "");
+    $("resume").classList.toggle("rail__btn--resume", !!s.paused);
+    busy = !!s.running;
+    // while talking: hand the voice Tron the state quietly, each time the plan moves on and every 10 seconds in flight,
+    // so he always knows who is flying and what the drone is doing without having to remember
+    const plan = [s.running, s.waiting.join(), s.paused, s.armed, s.mode, s.control].join("|");
+    const due = plan !== lastPlan || (s.armed && Date.now() - lastState > 10000);
+    if (window.voiceState && due) { window.voiceState(s.state); lastState = Date.now(); }
+    lastPlan = plan;
+    window.lastChat = s.chat;
+    showChat(s.chat);
+    showMap(s);
+    $("manual").classList.toggle("on", manual);
+    $("manual").lastElementChild.textContent = manual ? "Manual control" : "AI control";      // the button says who is flying; press it to swap
+    $("manual").title = manual ? "You are flying with the keyboard. Press to hand control back to Tron." : "Tron is flying. Press to fly with the keyboard.";
+    $("hint").classList.toggle("is-on", manual);
+    $("text").disabled = $("chat-text").disabled = manual;
+    $("text").placeholder = manual ? "Manual control is on: the keyboard is flying" : window.voiceNote || "Tell Tron where to fly";
+    $("capsule").dataset.state = $("mic").classList.contains("on") ? "listening" : busy || thinking ? "thinking" : "idle";
+    const box = $("trace").parentElement, atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+    $("trace").textContent = s.trace.join("\n");
+    if (atBottom) box.scrollTop = box.scrollHeight;
+  } catch { showMode("Bridge is not running", "bad"); }
+}
+setInterval(refresh, 250);
+
+// ---- tabs ----
+// The black pill is one shape that slides to the tab you pick. It is placed by measuring that tab.
+function movePill() {
+  const on = document.querySelector(".tab.is-on");
+  $("pill").style.transform = `translateX(${on.offsetLeft}px)`;
+  $("pill").style.width = on.offsetWidth + "px";
+}
+document.querySelectorAll(".tab").forEach(tab => tab.onclick = () => {
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("is-on", t === tab));
+  document.querySelectorAll(".screen").forEach(s => s.classList.toggle("is-on", s.id === "screen-" + tab.dataset.tab));
+  document.body.dataset.tab = tab.dataset.tab;
+  movePill();
+  // the two other pages are only loaded the first time their tab is opened
+  if (tab.dataset.tab === "builder" && !$("builderframe").src) $("builderframe").src = "/builder";
+  if (tab.dataset.tab === "dev" && !$("devframe").src) $("devframe").src = "/dev";
+  if (tab.dataset.tab === "chat") $("chat").parentElement.scrollTop = 1e9;
+});
+movePill();
+requestAnimationFrame(() => $("pill").classList.add("is-moving"));       // the first placement does not slide; every move after does
+new ResizeObserver(movePill).observe($("tabs"));
+
+// ---- light and dark ----
+// The choice is kept in localStorage.theme and put on <html> as data-theme; the Workflow and Activity pages read it too.
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem("theme", theme); } catch {}
+  const dark = theme === "dark";
+  $("theme").classList.toggle("is-dark", dark);
+  $("theme").setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
+  $("look-map-img").src = dark ? "/ui/look-map-dark.jpg" : "/ui/look-map.jpg";
+  paintMap();
+}
+// The switch: the new theme spreads over the old in a circle from the button (browsers that cannot, just switch).
+$("theme").onclick = () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  if (!document.startViewTransition || still) return setTheme(next);
+  const r = $("theme").getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, root = document.documentElement.style;
+  root.setProperty("--vt-x", x + "px");
+  root.setProperty("--vt-y", y + "px");
+  root.setProperty("--vt-r", Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)) + "px");
+  document.startViewTransition(() => setTheme(next));
+};
+
+// ---- the map's two looks, as in TRON Fly (mapStyle.ts): satellite photos, or a quiet street map ----
+const SATELLITE = {
+  version: 8,
+  sources: { sat: { type: "raster", tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+                    tileSize: 256, maxzoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics" } },
+  layers: [
+    { id: "bg", type: "background", paint: { "background-color": "#b8c9da" } },
+    // a touch lifted and softened: airy daylight rather than raw photos
+    { id: "sat", type: "raster", source: "sat", paint: { "raster-brightness-min": 0.2, "raster-saturation": -0.04, "raster-contrast": -0.14, "raster-fade-duration": 200 } },
+  ],
+};
+const POSITRON = "https://tiles.openfreemap.org/styles/positron";
+// the quiet map's colours: pale grey land, soft blue water, faint green parks, white roads; and the same at night
+const LIGHT = { land: "#f2f3f5", water: "#c9d7e6", park: "#e0ebdc", building: "#e7e9ed", road: "#ffffff", casing: "#e2e5ea",
+                label: "#9aa1ad", halo: "#f6f7f9", waterLabel: "#8ea3bc", outline: "#dcdfe5", boundary: "#dfe2e8" };
+const DARK = { land: "#161a22", water: "#0f1c2e", park: "#17231c", building: "#1f242e", road: "#272d38", casing: "#1d222b",
+               label: "#6f788a", halo: "#161a22", waterLabel: "#5f7ea6", outline: "#262b35", boundary: "#2a303b" };
+// Recolour the street map layer by layer. Suburb and water names stay, faint; road and shop labels go.
+function quieten(P) {
+  for (const layer of map.getStyle().layers || []) {
+    const id = layer.id;
+    try {
+      if (layer.type === "background") map.setPaintProperty(id, "background-color", P.land);
+      else if (layer.type === "fill") {
+        const c = /water/.test(id) ? P.water : /park|wood|grass|landcover|nature/.test(id) ? P.park
+          : /building/.test(id) ? P.building : /aeroway|road|pier/.test(id) ? P.road : P.land;
+        map.setPaintProperty(id, "fill-color", c);
+        if (/building/.test(id)) map.setPaintProperty(id, "fill-outline-color", P.outline);
+      } else if (layer.type === "line") {
+        if (layer.source === "done" || layer.source === "rest") continue;          // our own lines keep their colours
+        map.setPaintProperty(id, "line-color", /waterway/.test(id) ? P.water : /casing/.test(id) ? P.casing : /boundary/.test(id) ? P.boundary : P.road);
+      } else if (layer.type === "symbol") {
+        if (/place|water/.test(id) && !/poi/.test(id)) {
+          map.setPaintProperty(id, "text-color", /water/.test(id) ? P.waterLabel : P.label);
+          map.setPaintProperty(id, "text-halo-color", P.halo);
+        } else map.setLayoutProperty(id, "visibility", "none");
+      }
+    } catch { /* a layer without that property */ }
+  }
+}
+// Fit the map's colours to the theme: the street map recoloured, or the satellite photos a little dimmer at night.
+function paintMap() {
+  if (!styleReady) return;                              // still loading: "style.load" below paints it when it is ready
+  const dark = document.documentElement.dataset.theme === "dark";
+  if (!satellite) quieten(dark ? DARK : LIGHT);
+  else if (map.getLayer("sat")) {
+    map.setPaintProperty("sat", "raster-brightness-min", dark ? 0 : 0.2);
+    map.setPaintProperty("sat", "raster-brightness-max", dark ? 0.78 : 1);
+  }
+}
+
+// ---- the map: the drone, home, where it has flown, the route still to fly, and the places Tron found ----
+const lngLat = p => [p[1], p[0]];                       // the bridge says [lat, lon]; the map wants [lon, lat]
+const line = points => ({ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: points.length > 1 ? points : [] } });
+const el = (className, html) => { const d = document.createElement("div"); d.className = className; d.innerHTML = html; return d; };
+let satellite = false, saved = "dark", styleReady = false;
+try { saved = localStorage.getItem("theme") || "dark"; satellite = !!localStorage.getItem("satellite"); } catch {}
+document.documentElement.dataset.theme = saved;        // before the map is made, so it starts in the right colours
+
+const map = new maplibregl.Map({
+  container: "map", style: satellite ? SATELLITE : POSITRON, center: [149.1652, -35.3633], zoom: 17, maxPitch: 75,
+  attributionControl: false, fadeDuration: 0, pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+});
+// the map's credits, folded into the small (i) bottom left so they never sit over the controls
+map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-left");
+const credits = $("map").querySelector(".maplibregl-ctrl-attrib");
+const fold = new MutationObserver(() => { if (credits.classList.contains("maplibregl-compact-show")) { credits.classList.remove("maplibregl-compact-show"); fold.disconnect(); } });
+if (credits) fold.observe(credits, { attributes: true, attributeFilter: ["class"] });
+
+// The two lines, in TRON Fly's colours. "done" is where it has flown: solid, with a soft glow.
+// "rest" is where it is going: a row of round dots. They are added again each time the map's look changes.
+let trail = [], route = [];
+function addLines() {
+  const c = satellite ? { done: "#e3eeff", glow: "#3f7bff", rest: "#5b8cff" } : { done: "#4c7de6", glow: "#4c7de6", rest: "#4c7de6" };
+  const round = { "line-cap": "round", "line-join": "round" };
+  map.addSource("done", { type: "geojson", data: line(trail) });
+  map.addSource("rest", { type: "geojson", data: line(route) });
+  map.addLayer({ id: "done-glow", type: "line", source: "done", layout: round, paint: { "line-color": c.glow, "line-width": 14, "line-blur": 8, "line-opacity": satellite ? 0.85 : 0.12 } });
+  map.addLayer({ id: "done", type: "line", source: "done", layout: round, paint: { "line-color": c.done, "line-width": satellite ? 3.2 : 3.4 } });
+  map.addLayer({ id: "rest", type: "line", source: "rest", layout: round, paint: { "line-color": c.rest, "line-width": satellite ? 4 : 3.6, "line-dasharray": [0, 2.2] } });
+}
+map.on("style.load", () => { styleReady = true; addLines(); paintMap(); });
+
+// Home, the cone of light ahead of the drone, and the drone itself (drawn last, so it is on top).
+const HOUSE = `<svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.8 11 12 4l8.2 7v8.2a1 1 0 0 1-1 1h-4.6v-5.6H9.4v5.6H4.8a1 1 0 0 1-1-1Z" fill="currentColor"/></svg>`;
+const NAV = `<svg class="mk-drone__nav" viewBox="0 0 40 40" width="40" height="40" aria-hidden="true"><circle cx="20" cy="20" r="16" class="mk-drone__disc"/><path d="M20 6.5 29 31 20 26.2 11 31Z" class="mk-drone__arrow"/><circle cx="20" cy="20.5" r="2.4" fill="#fff"/></svg>`;
+const homeEl = el("mk-home", `<span class="mk-halo"></span><span class="mk-house">${HOUSE}</span>`);
+homeEl.title = "Home";
+const homeDot = new maplibregl.Marker({ element: homeEl }).setLngLat([0, 0]).addTo(map);
+const beamEl = el("mk-beam", ""), droneEl = el("mk-drone", `<img src="/ui/drone-icon.png" alt="">${NAV}`);
+const beam = new maplibregl.Marker({ element: beamEl, rotationAlignment: "map", pitchAlignment: "map" }).setLngLat([0, 0]).addTo(map);
+const droneDot = new maplibregl.Marker({ element: droneEl, rotationAlignment: "map", pitchAlignment: "map" }).setLngLat([0, 0]).addTo(map);
+droneEl.firstChild.onerror = () => { droneEl.firstChild.remove(); droneEl.dataset.noPicture = "1"; droneEl.dataset.scale = "far"; };   // no picture: the arrow instead
+// zoomed far out, the drone is drawn as an arrow
+const scale = () => { const far = map.getZoom() < 12.6 || droneEl.dataset.noPicture; droneEl.dataset.scale = far ? "far" : "near"; $("map-wrap").classList.toggle("is-far", !!far); };
+map.on("zoom", scale);
+scale();
+
+// Satellite or Map. The drone's picture is a little bigger on the photos, and its light a little brighter.
+function showTiles() {
+  const size = satellite ? 84 : 64, picture = droneEl.querySelector("img");
+  if (picture) { picture.width = picture.height = size; picture.style.margin = `${-size / 2}px 0 0 ${-size / 2}px`; }
+  beamEl.classList.toggle("mk-beam--satellite", satellite);
+  document.querySelectorAll(".look-tile").forEach(t => t.setAttribute("aria-selected", (t.dataset.look === "satellite") === satellite));
+  $("layers").setAttribute("aria-label", "Map style: " + (satellite ? "Satellite" : "Map"));
+}
+// The Layers button: tap it and the two picture tiles spring out; tap one to pick it; a tap anywhere else folds them in.
+function openLayers(open) {
+  $("layers-pick").classList.toggle("is-open", open);
+  $("layers").setAttribute("aria-expanded", open);
+  document.querySelectorAll(".look-tile").forEach(t => t.tabIndex = open ? 0 : -1);
+}
+$("layers").onclick = () => openLayers(!$("layers-pick").classList.contains("is-open"));
+window.addEventListener("pointerdown", e => { if (!$("layers-pick").contains(e.target)) openLayers(false); });
+document.querySelectorAll(".look-tile").forEach(t => t.onclick = () => {
+  openLayers(false);
+  const want = t.dataset.look === "satellite";
+  if (want === satellite) return;
+  satellite = want;
+  try { localStorage.setItem("satellite", satellite ? "1" : ""); } catch {}
+  showTiles();
+  styleReady = false;
+  map.setStyle(satellite ? SATELLITE : POSITRON);       // "style.load" above puts the lines back and fits the colours
+});
+showTiles();
+setTheme(saved);
+
+let pins = [], shownOptions = "", centred = false, here = null;
+$("zoom-in").onclick = () => map.zoomIn();
+$("zoom-out").onclick = () => map.zoomOut();
+$("recenter").onclick = () => { if (here) map.easeTo({ center: here, zoom: 17, bearing: 0, pitch: 0, duration: 900 }); };
+
+// The bridge is asked for the drone's place and heading four times a second. Jumping the picture that seldom looks
+// jerky, so between readings it glides: every screen frame it is drawn a little further along, and it always turns
+// the short way round (from 350 to 10 degrees is 20 degrees right, not 340 left).
+const GLIDE_MS = 280;
+let from = null, to = null, glideStart = 0;
+function shownNow() {
+  const k = Math.min(1, (performance.now() - glideStart) / GLIDE_MS);
+  return { lon: from.lon + (to.lon - from.lon) * k, lat: from.lat + (to.lat - from.lat) * k, heading: from.heading + (to.heading - from.heading) * k };
+}
+function glideTo(lon, lat, heading) {
+  from = to ? shownNow() : { lon, lat, heading };
+  const turn = ((heading - from.heading + 540) % 360) - 180;        // the short way round, -180 to 180
+  to = { lon, lat, heading: from.heading + turn };
+  glideStart = performance.now();
+}
+(function frame() {
+  if (to) {
+    const now = shownNow();
+    droneDot.setLngLat([now.lon, now.lat]).setRotation(now.heading);
+    beam.setLngLat([now.lon, now.lat]).setRotation(now.heading);
+  }
+  requestAnimationFrame(frame);
+})();
+
+function showMap(s) {
+  if (!s.connected) return;
+  here = [s.lon, s.lat];
+  glideTo(s.lon, s.lat, s.heading);
+  trail = s.trail.length ? [...s.trail.map(lngLat), here] : [];
+  route = s.route.length ? [here, ...s.route.map(lngLat)] : [];
+  if (map.getSource("done")) { map.getSource("done").setData(line(trail)); map.getSource("rest").setData(line(route)); }
+  if (s.home) homeDot.setLngLat(lngLat(s.home));
+  if (!centred) { map.jumpTo({ center: here, zoom: 17 }); centred = true; }
+  else if (!map.isMoving()) {
+    // follow the drone before it leaves the screen: when it is in the outer 15% of the map, slide the map to it
+    const at = map.project(here), w = $("map").clientWidth, h = $("map").clientHeight;
+    if (at.x < w * 0.15 || at.x > w * 0.85 || at.y < h * 0.15 + 76 || at.y > h * 0.85 - 76) map.easeTo({ center: here, duration: 600 });
+  }
+
+  const key = JSON.stringify(s.options);
+  if (key === shownOptions) return;              // the choices have not changed
+  shownOptions = key;
+  pins.forEach(p => p.remove());
+  pins = s.options.map((o, i) => {
+    const pin = el("mk-offer" + (i === 0 ? " mk-offer--best" : ""), `<div class="mk-offer__in"><b class="mk-offer__n"></b><span class="mk-offer__name"></span><i class="mk-offer__dot"></i></div>`);
+    pin.querySelector("b").textContent = o.option;
+    pin.querySelector("span").textContent = o.name;
+    pin.style.setProperty("--i", i);             // they come in one after another
+    return new maplibregl.Marker({ element: pin, anchor: "bottom" }).setLngLat([o.lon, o.lat]).addTo(map);
+  });
+  $("options").innerHTML = s.options.length ? `<div class="eyebrow">Places Tron found</div><ol class="ag-found__list"></ol>` : "";
+  s.options.forEach(o => {
+    const item = document.createElement("li"), b = document.createElement("button");
+    b.innerHTML = `<b>${esc(o.option)}</b><span>${esc(o.name)}</span><small>${esc(o.metres_from_drone)} m${o.inside_flight_limit ? "" : " (beyond the limit)"}</small>`;
+    b.className = o.inside_flight_limit ? "" : "far";
+    b.onclick = () => choose(o);
+    item.appendChild(b);
+    $("options").lastChild.appendChild(item);
+  });
+  if (s.options.length) {
+    // frame the drone and every place, clear of the plan card, the buttons and the capsule
+    const box = new maplibregl.LngLatBounds(here, here);
+    s.options.forEach(o => box.extend([o.lon, o.lat]));
+    const wide = innerWidth > 1000;
+    map.fitBounds(box, { padding: wide ? { top: 180, bottom: 220, left: 450, right: 170 } : { top: 140, bottom: 200, left: 40, right: 40 }, maxZoom: 17 });
+  }
+}
+
+// Picking a place on the screen is the same as saying it: it goes to whichever Tron you are using.
+function choose(o) {
+  const text = `Fly to option ${o.option}, ${o.name}, at latitude ${o.lat}, longitude ${o.lon}.`;
+  if (window.sayToVoice) window.sayToVoice(text); else post("/prompt", { text });
+}
+
+// ---- buttons ----
+$("stop").onclick = $("stop-top").onclick = () => post("/stop");
+$("resume").onclick = () => post("/resume");
+$("manual").onclick = () => { post("/manual", { on: !manual }); $("text").blur(); };
+document.querySelectorAll("[data-command]").forEach(b =>
+  b.onclick = () => post("/command", { name: b.dataset.command, inputs: JSON.parse(b.dataset.inputs || "{}") }));
+
+// ---- Tron's orb: the TRON logo's four arcs, alive (TronOrb.tsx in TRON Fly). One small canvas, no libraries. ----
+//   idle       turning slowly             listening  the arcs spread with the voice
+//   thinking   pairs step out and turn    speaking   a wave runs round the arcs
+const ORB = (() => {
+  const RO = 350.5, RI = 287.5, HALF_GAP = 33, N = 28, FOCAL = 1500, FRAME = 1060, TAU = Math.PI * 2;
+  // one arc's outline, with its middle on the x axis; then moved so its centre of mass is at 0
+  const tile = [], to = Math.PI / 4 - Math.asin(HALF_GAP / RO), ti = Math.PI / 4 - Math.asin(HALF_GAP / RI);
+  for (let j = 0; j < N; j++) { const a = -to + (2 * to * j) / (N - 1); tile.push([RO * Math.cos(a), RO * Math.sin(a)]); }
+  for (let j = 0; j < N; j++) { const a = ti - (2 * ti * j) / (N - 1); tile.push([RI * Math.cos(a), RI * Math.sin(a)]); }
+  let area = 0, cx = 0;
+  tile.forEach(([x0, y0], j) => { const [x1, y1] = tile[(j + 1) % tile.length], c = x0 * y1 - x1 * y0; area += c; cx += (x0 + x1) * c; });
+  const D = cx / (3 * area), SHAPE = tile.map(([x, y]) => [x - D, y]);
+  const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+  const ease = x => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+  const span = (u, a, b) => clamp((u - a) / (b - a));
+  // each mode says, for arc i at time t: turned a, pushed out r, toward or away z, scaled s
+  const PATTERNS = {
+    idle: { seg: t => ({ a: t * 0.25, s: 1 + 0.012 * Math.sin(t * 1.4) }) },
+    listening: { seg: (t, i, amp) => ({ r: 1 + amp * 0.13, z: -amp * 40 }) },
+    thinking: { rate: 14, core: 0.6, seg: (t, i) => {
+      const n = Math.floor(t / 2), u = (t % 2) / 2, outer = i % 2 === 0;
+      const turn = (n + ease(span(u, 0.28, 0.72))) * (Math.PI / 2), out = ease(span(u, 0, 0.25)) - ease(span(u, 0.75, 1));
+      return { a: outer ? -turn : turn, r: outer ? 1 + 0.38 * out : 1 - 0.04 * out };
+    } },
+    speaking: { core: 0.6, spin: t => t * 0.5, seg: (t, i, amp) => {
+      const w = Math.pow(Math.max(0, Math.sin(t * 4 - (i * Math.PI) / 2)), 3) * (0.55 + 0.45 * amp);
+      return { r: 1 + 0.16 * w, s: 1 + 0.05 * w, z: -70 * w };
+    } },
+  };
+  // its colour and how strongly it glows, per mode
+  const LOOKS = {
+    idle: { color: [232, 241, 255], glow: [90, 150, 255], amt: 0.55 }, listening: { color: [232, 241, 255], glow: [90, 170, 255], amt: 0.7 },
+    thinking: { color: [222, 236, 255], glow: [110, 140, 255], amt: 0.85 }, speaking: { color: [240, 246, 255], glow: [90, 170, 255], amt: 0.8 },
+  };
+  // Start an orb on a canvas. mode() says what to show now; frozen holds one frame (older chat messages).
+  return function start(cv, mode, frozen) {
+    const ctx = cv.getContext("2d"), segs = [0, 1, 2, 3].map(() => ({ a: 0, r: 1, z: 0, s: 1 }));
+    const first = LOOKS[mode()] || LOOKS.idle, look = { color: [...first.color], glow: [...first.glow], amt: first.amt };
+    let core = 0, spin = 0, amp = 0, clock = 0, since = 0, now = mode(), last = performance.now(), lastDraw = 0, W = 0;
+    // with no microphone level to read, the voice's loudness is made up so the arcs still move
+    const pretend = t => now === "listening" ? clamp(0.35 + 0.35 * Math.sin(t * 2.1) * Math.sin(t * 5.3) + 0.2 * Math.sin(t * 13))
+      : now === "speaking" ? clamp(Math.max(0, Math.sin(t * 9) * Math.sin(t * 2.3 + 1)) * 1.1) : 0;
+    function draw(time) {
+      const dt = clamp((time - last) / 1000, 0, 0.1);
+      last = time; clock += dt;
+      const want = PATTERNS[mode()] ? mode() : "idle";
+      if (want !== now) { now = want; since = clock; }
+      const t = clock - since, pat = PATTERNS[now], st = LOOKS[now];
+      amp += (pretend(clock) - amp) * (1 - Math.exp(-dt * 14));
+      // everything eases toward where the mode wants it, so changing mode is smooth
+      const k = frozen ? 1 : 1 - Math.exp(-dt * (pat.rate || 6)), kLook = frozen ? 1 : 1 - Math.exp(-dt * 5);
+      for (let c = 0; c < 3; c++) { look.color[c] += (st.color[c] - look.color[c]) * kLook; look.glow[c] += (st.glow[c] - look.glow[c]) * kLook; }
+      look.amt += (st.amt - look.amt) * kLook;
+      segs.forEach((sg, i) => {
+        const to = { a: 0, r: 1, z: 0, s: 1, ...pat.seg(t, i, amp) };
+        let da = (to.a - sg.a) % TAU;
+        if (da > Math.PI) da -= TAU; else if (da < -Math.PI) da += TAU;
+        sg.a += da * k; sg.r += (to.r - sg.r) * k; sg.z += (to.z - sg.z) * k; sg.s += (to.s - sg.s) * k;
+      });
+      core += ((pat.core || 0) - core) * k;
+      spin += ((pat.spin ? pat.spin(t) : 0) - spin) * k;
+
+      const w = Math.round(cv.clientWidth * (window.devicePixelRatio || 1));
+      if (w && w !== W) { W = w; cv.width = cv.height = w; }
+      if (!W) return;
+      const S = W / FRAME, rgb = look.glow.map(Math.round).join(",");
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, W, W);
+      ctx.translate(W / 2, W / 2);
+      const glow = look.amt + (now === "speaking" || now === "listening" ? amp * 0.5 : 0);
+      if (core > 0.02) {                                 // a soft light in the middle while thinking or speaking
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, RI * 0.75 * S);
+        g.addColorStop(0, `rgba(${rgb},${0.22 * core * (0.8 + 0.2 * Math.sin(clock * 3))})`);
+        g.addColorStop(1, `rgba(${rgb},0)`);
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(0, 0, RI * 0.75 * S, 0, TAU); ctx.fill();
+      }
+      segs.forEach((sg, i) => {                          // the four arcs, the nearer ones brighter
+        const turn = Math.PI / 4 + (i * Math.PI) / 2 + sg.a + spin, c = Math.cos(turn), s = Math.sin(turn), p = FOCAL / (FOCAL + sg.z);
+        const depth = clamp(1 - sg.z / 700, 0.45, 1.15);
+        ctx.shadowColor = `rgba(${rgb},${clamp(glow * depth)})`;
+        ctx.fillStyle = `rgb(${look.color.map(v => Math.round(clamp(v * depth, 0, 255))).join(",")})`;
+        ctx.beginPath();
+        SHAPE.forEach(([sx, sy], j) => {
+          const x = sx * sg.s + sg.r * D, y = sy * sg.s, px = (x * c - y * s) * p * S, py = (x * s + y * c) * p * S;
+          if (j) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+        });
+        ctx.closePath();
+        ctx.shadowBlur = 110 * S * glow * depth; ctx.fill();
+        ctx.shadowBlur = 30 * S; ctx.fill();
+      });
+      ctx.shadowBlur = 0;
+    }
+    // Idle turns slowly, so 30 frames a second is plenty. The loop ends when the canvas leaves the page.
+    function loop(time) {
+      if (!cv.isConnected) return;
+      if (frozen || still) return draw(time);
+      if (document.hidden) return setTimeout(() => requestAnimationFrame(loop), 500);
+      if (now !== "idle" || time - lastDraw > 30) { draw(time); lastDraw = time; }
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  };
+})();
+// the orb in the capsule: listening during a talk, thinking while a step flies or Tron has not answered, idle otherwise
+let thinking = false;
+ORB($("orb"), () => window.tellVoice ? "listening" : busy || thinking ? "thinking" : "idle");
+
+// ---- the conversation: typed or spoken prompts, and Tron's replies (also the ones he starts himself) ----
+const MIC = `<svg class="i" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>`;
+const orbCanvas = (mode, frozen) => `<span class="joey-orb" aria-hidden="true"><canvas class="orb" data-mode="${mode}"${frozen ? " data-frozen" : ""} style="width:32px;height:32px"></canvas></span>`;
+let shown = -1;                       // the number of the last chat line on screen; -1 until the first status
+// If the page is open in two tabs, only the first one speaks, so nothing is ever said twice at once.
+let speaker = !navigator.locks, talkingSomewhere = false;
+if (navigator.locks) navigator.locks.request("tron-speaker", () => { speaker = true; return new Promise(() => {}); });
+
+let lastYou = -1, askedAt = 0;        // the newest line of yours, and when it first appeared
+function showChat(chat) {
+  const last = chat.length ? chat[chat.length - 1].n : 0;
+  if (shown === -1) shown = last;     // do not replay an old conversation aloud when the page opens
+  const fresh = chat.filter(c => c.n > shown);
+  const changed = last !== shown;
+  shown = last;
+  const lines = chat.filter(c => c.who !== "bridge");
+  // "Tron is thinking" is only shown for 20 seconds. After that he is not going to answer that line
+  // (it was the ground station's voice, or the talk ended), so the page stops saying he is thinking.
+  const stale = thinking && Date.now() - askedAt > 20000;
+  if (changed || !$("chat").innerHTML || stale) {
+    const tron = [...lines].reverse().find(c => c.who !== "you"), you = [...lines].reverse().find(c => c.who === "you");
+    const answered = tron && you && tron.n > you.n;
+    if (you && you.n !== lastYou) { lastYou = you.n; askedAt = Date.now(); }
+    thinking = !!you && !answered && Date.now() - askedAt <= 20000;    // you spoke last: Tron is working on it
+    // The Chat tab. Yours: a grey bubble on the right. Tron's: plain words beside his orb, one orb for a run of his
+    // lines; only the newest orb moves. New lines slide in.
+    const isNew = c => fresh.includes(c) ? " is-new" : "";
+    $("chat").innerHTML = lines.map((c, i) => {
+      if (c.who === "you") return `<div class="chat-msg chat-msg--pilot${isNew(c)}"><div class="chat-bubble">${esc(c.text)}</div>${c.spoken ? `<span class="chat-via">${MIC}Spoken</span>` : ""}</div>`;
+      const run = i > 0 && lines[i - 1].who !== "you";
+      const newest = !thinking && !lines.slice(i + 1).some(l => l.who === "you");
+      return `<div class="chat-msg chat-msg--joey${run ? " chat-msg--run" : ""}${isNew(c)}">${run ? `<span class="chat-ava-gap"></span>` : orbCanvas("idle", !newest)}
+        <div class="chat-msg__body"><div class="chat-text">${esc(c.text).split("\n").map(p => `<p>${p}</p>`).join("")}</div></div></div>`;
+    }).join("")
+      + (thinking ? `<div class="chat-msg chat-msg--joey" role="status">${orbCanvas("thinking")}<div class="chat-msg__body"><div class="chat-think__head"><span class="chat-shine">Tron is thinking</span></div></div></div>` : "")
+      || `<p class="chat-none">Nothing said yet. Type below, or tap the microphone to talk to Tron.</p>`;
+    $("chat").querySelectorAll("canvas.orb").forEach(cv => ORB(cv, () => cv.dataset.mode, "frozen" in cv.dataset));
+    $("chat").parentElement.scrollTop = 1e9;
+    // on the Fly screen: only the last thing you said and Tron's answer to it
+    $("said").innerHTML = (you ? `<p class="you">${esc(you.text)}</p>` : "") + (tron && (answered || !you) ? `<p>${esc(tron.text)}</p>` : thinking ? `<p style="color:var(--ink-3)">Tron is thinking ...</p>` : "");
+  }
+  // Tron's lines that were not said aloud yet: hand them to the voice agent if we are talking, else play them
+  // The page with the talk passes news to the voice Tron. Otherwise one page (and only one, if several are open)
+  // reads Tron's typed replies aloud, and stays silent while a talk is going anywhere.
+  fresh.filter(c => c.who !== "you" && !c.spoken).forEach(c => {
+    if (window.tellVoice) window.tellVoice(c.text, c.urgent);
+    else if (speaker && !talkingSomewhere && c.who !== "bridge") speak(c.text);
+  });
+}
+
+let talking = Promise.resolve();      // replies are spoken one after another, never on top of each other
+function speak(text) {
+  talking = talking.then(async () => {
+    try {
+      const r = await fetch("/say", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+      if (!r.ok) throw new Error("no voice");
+      const sound = new Audio(URL.createObjectURL(await r.blob()));     // Tron's ElevenLabs voice
+      await new Promise(done => { sound.onended = sound.onerror = done; sound.play().catch(done); });
+    } catch { speechSynthesis.speak(new SpeechSynthesisUtterance(text)); }   // fall back to the browser's voice
+  });
+}
+
+function send() {
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("text").value = "";
+  // while a talk is going, typed words go into that conversation; otherwise to the typed Tron.
+  // Either way the reply arrives through /status, like everything Tron says.
+  if (window.sayToVoice) window.sayToVoice(text); else post("/prompt", { text });
+}
+$("send").onclick = send;
+$("text").onkeydown = e => { if (e.key === "Enter") send(); };
+$("capsule").onclick = e => { if (!e.target.closest("button")) $("text").focus(); };      // a click anywhere on the capsule starts typing
+
+// The Chat tab's composer is a second way in to the same two things: it sends through send(), and its microphone
+// presses the Talk button.
+$("chat-text").oninput = () => $("chat-send").disabled = !$("chat-text").value.trim();
+$("chat-form").onsubmit = e => {
+  e.preventDefault();
+  $("text").value = $("chat-text").value;
+  $("chat-text").value = "";
+  $("chat-send").disabled = true;
+  send();
+};
+$("chat-mic").onclick = () => $("mic").click();
+// The Talk button's words change ("Talk", "Connecting ...", "End talk"); show that on both microphones.
+new MutationObserver(() => {
+  const mic = $("mic"), doing = mic.classList.contains("on") ? "listening" : /Connecting/.test(mic.textContent) ? "connecting" : "off";
+  mic.dataset.doing = doing;
+  mic.title = doing === "connecting" ? "Connecting to Tron" : mic.dataset.ready ? "Hold Space to talk. Click to end the talk. Press and hold for conversation mode." : "Click to talk to Tron, or hold Space";
+  $("chat-mic").setAttribute("aria-pressed", doing === "listening");
+  $("chat-mic").title = mic.title;
+}).observe($("mic"), { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+
+// The trace panel on the Chat tab can be closed; the choice is remembered.
+function showTrace(open) {
+  $("screen-chat").classList.toggle("no-trace", !open);
+  try { localStorage.setItem("trace", open ? "" : "off"); } catch {}
+}
+$("trace-close").onclick = () => showTrace(false);
+$("trace-open").onclick = () => showTrace(true);
+try { if (localStorage.getItem("trace") === "off") showTrace(false); } catch {}
+
+// ---- keyboard ----
+const held = new Set();
+const flightKeys = { w: ["forward", 1], s: ["forward", -1], d: ["right", 1], a: ["right", -1],
+                     e: ["turn", 1], q: ["turn", -1], r: ["up", 1], f: ["up", -1] };
+function sendKeys() {
+  const push = { forward: 0, right: 0, up: 0, turn: 0 };
+  held.forEach(k => { const [axis, way] = flightKeys[k]; push[axis] += way; });
+  post("/keys", push);
+}
+// Keep telling the bridge while keys are held, and once more when they are let go. A page with no key
+// held says nothing, so a second open tab cannot cancel the keys of the one you are flying from.
+let wasHolding = false;
+setInterval(() => { if (manual && (held.size || wasHolding)) sendKeys(); wasHolding = held.size > 0; }, 100);
+
+window.addEventListener("keydown", e => {
+  if (e.key === "Escape") { post("/stop"); held.clear(); openLayers(false); return; }          // works everywhere, even mid-typing
+  if (!manual || e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (flightKeys[k]) { held.add(k); e.preventDefault(); }
+  else if (k === " ") { held.clear(); post("/stop"); e.preventDefault(); }
+  else if (k === "h") post("/command", { name: "return_home" });
+  else if (k === "l") post("/command", { name: "land" });
+});
+window.addEventListener("keyup", e => held.delete(e.key.toLowerCase()));
+window.addEventListener("blur", () => held.clear());       // switching window lets go of every key
+refresh();
+</script>
+
+<!-- Talking: a live conversation with the ElevenLabs voice agent. It hears, takes turns and speaks.
+     When it wants a tool, we run it through the bridge (/tool): the same queue the typed chat uses. -->
+<script type="module">
+import { Conversation } from "https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.27.0/+esm";
+
+const TOOLS = ["takeoff", "move", "turn", "goto", "orbit", "land", "return_home", "check_in",
+               "hold", "resume_plan", "clear_plan", "get_status", "set_speed", "find_place", "get_weather", "web_search"];
+let talk = null;                      // the conversation, while one is going
+
+// News from the flight software comes at two speeds. The bridge decides which, not the AI.
+//   urgent  cuts in at once:                 "Sorry to interrupt, the battery is low."
+//   normal  waits until nobody is speaking:  "By the way, we are now at 30 metres."
+let waitingNews = [], tronSpeaking = false, lastSound = 0;
+setInterval(() => {
+  const quiet = !tronSpeaking && Date.now() - lastSound > 1500;
+  if (talk && waitingNews.length && quiet) talk.sendUserMessage("[news] " + waitingNews.splice(0).join(" "));
+}, 300);
+
+// The microphone is only open when you want it to be, so it never hears the room or the ground station by accident.
+//   hold Space              it listens while the key is down, and stops when you let go (push to talk)
+//   press and hold the mic  conversation mode: it listens all the time, until you press and hold again
+//   click the mic           starts the talk, or ends it
+let openMic = false, spaceDown = false;
+let heardVoice = false, lastVoice = 0;        // whether ElevenLabs tells us when you speak, and when you last did
+setInterval(() => {                           // the glow under the prompt bar: only while the microphone hears you speaking
+  const open = !!talk && (openMic || spaceDown);
+  const on = open && (!heardVoice || Date.now() - lastVoice < 700) ? "on" : "";
+  $("capsule").dataset.voice = on;
+  document.querySelectorAll(".chat-compose").forEach(c => c.dataset.voice = on);
+}, 120);
+function setMic() {
+  $("conversation").classList.toggle("on", openMic);
+  $("conversation").setAttribute("aria-pressed", openMic);
+  const listening = !!talk && (openMic || spaceDown);
+  if (talk && talk.setMicMuted) talk.setMicMuted(!listening);
+  $("mic").classList.toggle("on", listening);
+  $("mic").dataset.ready = talk ? "1" : "";
+  if (talk) window.voiceNote = listening ? (openMic ? "Listening ... speak, or type here" : "Listening ... let go of Space when you are done")
+                                         : "Hold Space to talk, or type here";
+}
+
+function ended(why) {
+  talk = null; window.tellVoice = null; window.sayToVoice = null; window.voiceState = null;
+  openMic = false;
+  $("mic").textContent = "Talk"; setMic();
+  window.voiceNote = why ? "Talk ended: " + why + ". Press Talk to start again." : "";
+}
+// every voice event goes to the trace log too, so a dropped conversation can be seen afterwards
+const note = text => post("/voicelog", { text });
+const words = thing => typeof thing === "string" ? thing : thing?.message || thing?.reason || JSON.stringify(thing);
+
+let starting = null;                  // set while a talk is being connected, so two presses do not start two
+function start() { return starting ||= connect().finally(() => starting = null); }
+async function connect() {
+  if (talk) return;
+  $("mic").textContent = "Connecting ...";
+  try {
+    const { signedUrl } = await (await fetch("/voice")).json();
+    if (!signedUrl) throw new Error("no voice agent");
+    const clientTools = Object.fromEntries(TOOLS.map(name =>
+      [name, async inputs => JSON.stringify(await post("/tool", { name, inputs: inputs || {} }))]));
+    talk = await Conversation.startSession({
+      signedUrl, connectionType: "websocket", clientTools,
+      onMessage: ({ message, source }) => { lastSound = Date.now(); post("/heard", { who: source === "user" ? "you" : "tron", text: message }); },
+      onModeChange: ({ mode }) => { tronSpeaking = mode === "speaking"; lastSound = Date.now(); },
+      onVadScore: ({ vadScore }) => { heardVoice = true; if (vadScore > 0.6) lastSound = lastVoice = Date.now(); },      // the person is speaking
+      onDisconnect: details => {
+        const why = details?.reason === "user" ? "" : "the connection dropped (" + words(details) + ")";
+        note("conversation ended: " + (why || "you ended it"));
+        ended(why);
+      },
+      onError: error => note("error: " + words(error)),
+      onStatusChange: ({ status }) => note("status: " + status),
+    });
+    note("conversation started");
+    $("mic").textContent = "End talk";
+    setMic();                         // muted unless Space is down or conversation mode is on
+    // one memory: give the voice Tron the conversation so far (typed and spoken), quietly
+    const before = (window.lastChat || []).filter(c => c.who !== "bridge").map(c => (c.who === "you" ? "person: " : "Tron: ") + c.text);
+    if (before.length) talk.sendContextualUpdate("[memory] The conversation so far:\n" + before.join("\n"));
+    waitingNews = [];
+    window.tellVoice = (text, urgent) => urgent ? talk.sendUserMessage("[urgent] " + text) : waitingNews.push(text);
+    // the drone's state, sent quietly (Tron does not answer it)
+    window.voiceState = text => talk.sendContextualUpdate("[state] " + text);
+    window.sayToVoice = text => { post("/heard", { who: "you", text }); talk.sendUserMessage(text); };
+  } catch (error) {
+    ended();
+    const why = error.name === "NotAllowedError" ? "the browser blocked the microphone"
+              : error.message === "no voice agent" ? "cannot reach ElevenLabs, check your internet" : words(error);
+    note("could not start: " + why);
+    window.voiceNote = "Voice is not available: " + why + ". You can still type.";
+  }
+}
+
+// the Conversation button, bottom right: switches the open microphone on or off (starting a talk if there is none)
+$("conversation").onclick = async () => { openMic = !openMic; setMic(); if (openMic) { await start(); setMic(); } };
+
+// the mic button: a click starts or ends the talk; press and hold (half a second) also switches conversation mode
+let holdTimer = null, wasHeld = false;
+$("mic").onpointerdown = () => {
+  wasHeld = false;
+  holdTimer = setTimeout(async () => { wasHeld = true; openMic = !openMic; await start(); setMic(); }, 500);
+};
+$("mic").onpointerup = $("mic").onpointerleave = () => clearTimeout(holdTimer);
+$("mic").onclick = async () => {
+  if (wasHeld) return;                // that press was a hold, already dealt with
+  if (talk) { await talk.endSession(); return ended(); }
+  start();
+};
+
+// Space: push to talk. Not while typing in a box, and not in manual control, where Space means hover.
+const typing = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+window.addEventListener("keydown", async e => {
+  if (e.code !== "Space" || typing() || $("manual").classList.contains("on")) return;
+  e.preventDefault();
+  if (e.repeat || spaceDown) return;
+  if (document.activeElement?.tagName === "BUTTON") document.activeElement.blur();    // or Space would also press that button
+  spaceDown = true;
+  await start();
+  setMic();
+});
+window.addEventListener("keyup", e => {
+  if (e.code !== "Space" || !spaceDown) return;
+  spaceDown = false;
+  setTimeout(setMic, 350);            // a moment more, so the end of your last word is not cut off
+});
+window.addEventListener("blur", () => { spaceDown = false; setMic(); });
+</script>
+</body>
+</html>

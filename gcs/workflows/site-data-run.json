@@ -1,0 +1,61 @@
+{
+  "name": "Site data run",
+  "repeat": 1,
+  "steps": [
+    {
+      "kind": "weather",
+      "inputs": {
+        "stop_if_windy": true
+      }
+    },
+    {
+      "kind": "takeoff",
+      "inputs": {
+        "alt_m": 15.0
+      }
+    },
+    {
+      "kind": "record",
+      "inputs": {
+        "label": "over home"
+      }
+    },
+    {
+      "kind": "move",
+      "inputs": {
+        "forward_m": 30.0,
+        "right_m": 0.0,
+        "up_m": 0.0
+      }
+    },
+    {
+      "kind": "record",
+      "inputs": {
+        "label": "30 m out"
+      }
+    },
+    {
+      "kind": "orbit",
+      "inputs": {
+        "radius_m": 10.0,
+        "laps": 1.0
+      }
+    },
+    {
+      "kind": "record",
+      "inputs": {
+        "label": "after the orbit"
+      }
+    },
+    {
+      "kind": "return_home",
+      "inputs": {}
+    },
+    {
+      "kind": "report",
+      "inputs": {
+        "title": "Site data run"
+      }
+    }
+  ]
+}
