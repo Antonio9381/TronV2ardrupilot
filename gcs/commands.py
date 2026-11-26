@@ -73,7 +73,7 @@ def furthest_towards(lat, lon, home_lat, home_lon):
 def get_status():
     """Everything the LLM needs to know before it plans."""
     gps = read("GPS_RAW_INT")
-    battery = read("SYS_STATUS")
+    battery_pct, battery_volts = battery()
     lat, lon, alt, heading = position()
     from_home = metres_between(*home(), lat, lon)
     now = {
@@ -86,8 +86,8 @@ def get_status():
         "cruise_speed_ms": get_setting("WP_SPD"),               # how fast move and goto fly
         "metres_from_home": round(from_home),
         "room_left_m": round(MAX_FROM_HOME_M - from_home),      # how much further from home it may go
-        "battery_pct": battery.battery_remaining,
-        "battery_volts": round(battery.voltage_battery / 1000, 1),
+        "battery_pct": battery_pct,
+        "battery_volts": battery_volts,
         "gps_fix": gps.fix_type >= 3,
         "satellites": gps.satellites_visible,
         "limits": f"height {MIN_ALT_M} to {MAX_ALT_M} m, one move up to {MAX_MOVE_M} m, up to {MAX_FROM_HOME_M} m from home, "
@@ -95,10 +95,10 @@ def get_status():
     }
     if armed() and flight_start:
         minutes = (time.time() - flight_start[0]) / 60
-        used = flight_start[1] - battery.battery_remaining
+        used = flight_start[1] - battery_pct
         now["minutes_flying"] = round(minutes, 1)
         if used >= 2:                                           # too early to tell before 2% is used
-            now["minutes_left_estimate"] = round(battery.battery_remaining / (used / minutes))
+            now["minutes_left_estimate"] = round(battery_pct / (used / minutes))
     return now
 
 
@@ -109,20 +109,34 @@ def takeoff(alt_m):
     if alt_m > MAX_ALT_M:                     return blocked(f"{alt_m} m is above the {MAX_ALT_M} m limit")
     if alt_m < 1:                             return blocked("take-off height must be at least 1 m")
     if now["armed"]:                          return blocked("already armed or flying")
-    if not now["gps_fix"]:                    return blocked("no GPS fix yet")
+    if not now["gps_fix"] or not has_position():  return blocked("no GPS position yet: wait for the GPS to get a fix")
     # -1 means the drone does not report a percentage (no battery capacity set): the voltage is all there is to go on
     if 0 <= now["battery_pct"] < MIN_BATTERY_PCT:  return blocked(f"battery {now['battery_pct']}% is below {MIN_BATTERY_PCT}%")
 
     if not set_mode("GUIDED"):                # GUIDED = "accept commands from code"
-        return failed("could not switch to GUIDED")
+        return failed("could not switch to GUIDED" + (f". The drone says: {drone_said()}" if drone_said() else
+                                                     ". GUIDED needs a GPS position: check the GPS has a fix"))
     if not arm():
-        return failed("the drone refused to arm (check the pre-arm messages in QGroundControl)")
+        return failed("the drone refused to arm" + (f". The drone says: {drone_said()}" if drone_said() else
+                                                    " (check the pre-arm messages in QGroundControl)"))
 
     flight_start = (time.time(), now["battery_pct"])
-    send_takeoff(alt_m)
-    if not wait_until(lambda: altitude() > alt_m - 0.5, 60,
+    asked, taken = 0, None
+    def climbing():                           # the radio can lose a message: repeat the take-off until it leaves the ground
+        nonlocal asked, taken
+        if not armed():
+            taken = "the motors were switched off (from the RC, or by the drone itself)"
+        elif mode() != "GUIDED":
+            taken = f"the pilot took over (mode {mode()})"
+        elif altitude() < 0.5 and time.time() - asked > 2:
+            asked = time.time()
+            send_takeoff(alt_m)
+        return taken or altitude() > alt_m - 0.5
+    if not wait_until(climbing, 60,
                       progress=lambda: f"climbing {altitude():.1f} / {alt_m:g} m"):
         return failed(f"only reached {altitude():.1f} m")
+    if taken:
+        return failed(f"{taken} at {altitude():.1f} m" + (f". The drone says: {drone_said()}" if drone_said() else ""))
     # Let the drone finish its own take-off (the last half metre) before reporting done.
     # Until it has, it ignores steering, so the keyboard would feel dead for two or three seconds.
     for _ in range(10):                       # at most 5 s: done when the height has stopped changing
@@ -159,19 +173,42 @@ def move(forward_m, right_m=0, up_m=0):
             or fly_and_wait(lat, lon, alt, heading))                         # keep facing the same way
 
 
-def turn(degrees):
-    """Turn on the spot. Positive is clockwise (right), negative is anticlockwise (left)."""
+TURN_RATE_DEG_S = 100        # how fast the drone turns on the spot: a full spin takes about 4 seconds
+
+
+def turn(degrees, direction=None):
+    """Turn on the spot, at a steady TURN_RATE_DEG_S, one way round, by exactly this many degrees.
+
+    direction is "left" (anticlockwise) or "right" (clockwise). Without it the sign of degrees decides:
+    positive is right, negative is left (that is how saved workflows say it).
+    There is nothing else in here: no headings to aim for, and no "short way round".
+    """
     refusal = pilot_has_control()
     if refusal:
         return refusal
-    if abs(degrees) > 180:
-        return blocked("one turn can be at most 180 degrees")
-    lat, lon, alt, heading = position()
-    target = (heading + degrees) % 360
-    send_target(lat, lon, alt, target)
-    problem = wait_to_arrive(lambda: abs(turn_between(position()[3], target)), close_enough=3, unit="degrees")
-    return problem or done(f"facing {position()[3]:.0f} degrees")
+    way = {"left": -1, "right": 1}.get(direction, 1 if degrees > 0 else -1)
+    degrees = abs(degrees)
+    if degrees > 360:
+        return blocked("one turn can be at most 360 degrees")
+    if degrees < 1:
+        return done(f"facing {position()[3]:.0f} degrees")
+    lat, lon, alt, last = position()
+    send_target(lat, lon, alt)                               # stay over this spot while turning
+    send_turn(degrees, TURN_RATE_DEG_S, way)                 # the drone's own command: this many degrees, this way, this fast
+    turned, sent_at = 0.0, time.time()
 
+    def remaining():                                         # only watches: how far round has it gone?
+        nonlocal turned, last, sent_at
+        now = position()[3]
+        turned += turn_between(last, now) * way
+        last = now
+        if turned < 5 and time.time() - sent_at > 2:         # it has not started: the radio lost the command, send it again
+            send_turn(degrees, TURN_RATE_DEG_S, way)
+            sent_at = time.time()
+        return degrees - turned
+
+    problem = wait_to_arrive(remaining, close_enough=3, unit="degrees", timeout=degrees / TURN_RATE_DEG_S + 20)
+    return problem or done(f"turned {degrees:g} degrees {'right' if way > 0 else 'left'}, facing {position()[3]:.0f} degrees")
 
 def goto(lat, lon, alt_m):
     """Fly to a GPS point at a height above the take-off point."""

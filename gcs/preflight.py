@@ -30,8 +30,14 @@ def checks():
     def add(check, result, detail):
         found.append({"check": check, "result": result, "detail": detail})
 
+    unread = []
+
     def setting(name):
         value = drone.get_setting(name)
+        if value is None:
+            value = drone.get_setting(name)             # the radio can lose a question: ask twice
+        if value is None:
+            unread.append(name)
         return None if value is None else round(value, 2)
 
     simulator = setting("SIM_SPEEDUP") is not None
@@ -60,8 +66,11 @@ def checks():
     add("GPS", "fail" if not fix else "warn" if gps.satellites_visible < MIN_SATELLITES else "ok",
         f"{'3D fix' if fix else 'no fix yet'}, {gps.satellites_visible} satellites (want {MIN_SATELLITES} or more)")
 
-    volts, percent = battery.voltage_battery / 1000, battery.battery_remaining
-    if percent < 0:
+    percent, volts = drone.battery()                        # corrected by the voltage: see battery() in commands_setup.py
+    if battery.battery_remaining - percent > 10:
+        add("Battery", "fail" if percent < commands.MIN_BATTERY_PCT else "warn", f"about {percent}%, {volts:.1f} V. The drone itself says "
+            f"{battery.battery_remaining}%, but it assumes the battery was full when it was switched on: the voltage says otherwise")
+    elif percent < 0:
         add("Battery", "warn", f"{volts:.1f} V, but the drone reports no percentage (set BATT_CAPACITY). "
                                "The low-battery warning and the take-off battery check will not work")
     else:
@@ -94,9 +103,21 @@ def checks():
         "off, as chosen for now: nothing stops the drone flying into things, so fly in the open"
         if not avoid or not sensor else f"ON in the drone (AVOID_ENABLE {avoid:g}, PRX1_TYPE {sensor:g}): it may stop or slow moves our code asks for. "
                                         "Set AVOID_ENABLE to 0 in QGroundControl if you want it off")
-    home_height = (setting("RTL_ALT") or 0) / 100
-    add("Height it flies home at", "ok", f"RTL_ALT = {home_height:g} m: check that clears the trees and buildings around you"
-        if home_height else "RTL_ALT = 0: it flies home at whatever height it is at. Check that clears the trees and buildings around you")
+    planner = setting("OA_TYPE")
+    add("Obstacle path planning", "fail" if planner else "ok",
+        f"OA_TYPE = {planner:g}: the drone re-routes moves around what its lidar sees, so it will not fly where our code sends it. "
+        "Set OA_TYPE to 0 and restart the drone" if planner else "off" if planner == 0 else "could not read OA_TYPE")
+    new_name, old_name = setting("RTL_ALT_M"), setting("RTL_ALT")     # ArduCopter 4.7 calls it RTL_ALT_M (metres); older ones RTL_ALT (cm)
+    home_height = new_name if new_name is not None else (old_name or 0) / 100
+    add("Height it flies home at", "ok", f"it climbs to {home_height:g} m to fly home: check that clears the trees and buildings around you"
+        if home_height else "it flies home at whatever height it is at. Check that clears the trees and buildings around you")
+    if not armed:
+        ready = drone.ready_to_arm()
+        add("Drone says Ready", "ok" if ready else "fail",
+            "its own pre-arm checks pass" if ready else f"its own pre-arm checks fail: {drone.drone_said(40) or 'wait 30 s for it to say why, or look in QGroundControl'}")
+    for name in sorted(set(unread)):
+        if name not in ("SIM_SPEEDUP", "RTL_ALT", "RTL_ALT_M", "FENCE_RADIUS", "FENCE_ALT_MAX"):
+            add(f"Could not read {name}", "warn", "the drone did not answer, so the line above about it may be wrong. Run this again")
     add("Armed", "warn" if armed else "ok", "the drone is ARMED right now" if armed else "disarmed, on the ground")
     return found
 

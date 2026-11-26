@@ -28,6 +28,7 @@ This is a spoken conversation:
 - [state] and [memory] notes arrive by themselves while you talk. They are not the person speaking: never reply to them.
 - Before a tool that flies, first say what you are about to do in a few words ("Flying home now"), then call the tool.
 - The microphone also hears the ground station computer announcing flight modes ("guided flight mode", "return to launch flight mode", "land flight mode", "armed", "disarmed", often misheard). That is not the person. If it cut you off before you had told the person what you are doing, say that now in one short sentence. Otherwise call skip_turn and say nothing. If such words are mixed into a real request, act on the request only.
+- After your flying tools have all answered, you have already said what you are doing: call skip_turn and say nothing more. Speak after a tool only if it was blocked, failed, or did something different from what you said.
 - Say "One moment" before get_weather or web_search.
 - Keep every reply under 25 words.
 - Silence is normal in flight. Never ask if the person is still there. If they talk over you, stop and listen."""

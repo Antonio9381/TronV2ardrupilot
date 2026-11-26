@@ -140,7 +140,26 @@
   .fbar { width: 100%; max-height: calc(100vh - var(--below) - 220px); overflow: auto; padding: 16px 18px 14px; border-radius: 20px; }
   .fbar h2 { margin: 6px 0 14px; font: 700 20px/1.2 var(--font-display); letter-spacing: -0.02em; color: #151a26; overflow-wrap: anywhere; }
   .fbar__empty { margin: 8px 0 2px; padding: 12px 14px; border-radius: 12px; font-size: 13.5px; line-height: 1.45; color: var(--ink-2); background: #f4f5f8; }
+  #mode-cell .i, #mode-cell .tele__value { transition: color 1.4s ease-out, stroke 1.4s ease-out; }
+  #mode-cell.is-changed .i, #mode-cell.is-changed .tele__value { animation: mode-green 2.2s ease-out; }
+  @keyframes mode-green { 0%, 55% { color: var(--green); stroke: var(--green); } }
   .fbar .tag { margin-top: 12px; }
+  /* the plan card: the step being flown on top, with a live dot, then the steps still to come, numbered */
+  .now { display: flex; gap: 12px; align-items: flex-start; }
+  .now__dot { flex: none; width: 10px; height: 10px; margin-top: 26px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 0 4px var(--blue-soft); animation: now-pulse 1.6s ease-in-out infinite; }
+  .now__dot.is-idle { background: var(--ink-3); box-shadow: none; animation: none; }
+  .now__dot.is-paused { background: var(--amber); box-shadow: none; animation: none; }
+  @keyframes now-pulse { 50% { box-shadow: 0 0 0 7px transparent; } }
+  @media (prefers-reduced-motion: reduce) { .now__dot { animation: none; } }
+  .fbar .now h2 { margin: 3px 0 0; }
+  .now__detail { margin-top: 2px; font-size: 14px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .next { margin: 14px 0 0; padding: 12px 0 0; border-top: 1px solid var(--line); }
+  .next ol { margin: 0; padding: 0; list-style: none; }
+  .next__label { margin-bottom: 6px; }
+  .next li { display: flex; align-items: baseline; gap: 12px; padding: 6px 0; font-size: 14.5px; }
+  .next__n { flex: none; width: 10px; text-align: center; font-size: 12px; font-weight: 600; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .next__what { flex: 1; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+  .next__detail { flex: none; color: var(--ink-2); font-variant-numeric: tabular-nums; }
   /* the waiting steps, as TRON Fly lists a trip: a ring per step on a line */
   .ag-trip__steps { list-style: none; margin: 10px 0 0; padding: 0; display: grid; }
   .ag-step { position: relative; display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; padding-bottom: 12px; }
@@ -413,9 +432,14 @@
         </div>
         <!-- the plan: the step being flown, the steps waiting, and the places Tron found to choose from -->
         <aside class="fbar glass" id="plan-card" aria-label="Plan" hidden>
-          <div class="eyebrow">Flying now</div>
-          <h2 id="running">nothing</h2>
-          <div class="eyebrow">Waiting</div>
+          <div class="now">
+            <span class="now__dot" id="now-dot"></span>
+            <div>
+              <div class="eyebrow" id="now-label">Now</div>
+              <h2 id="running">nothing</h2>
+              <div class="now__detail" id="running-detail"></div>
+            </div>
+          </div>
           <div id="queue"></div>
           <div id="options"></div>
         </aside>
@@ -465,7 +489,7 @@
       </div>
 
       <footer class="strip tele" aria-label="Telemetry">
-        <div class="tele__item"><svg class="i" width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 19 6v5.5c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6Z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg>
+        <div class="tele__item" id="mode-cell"><svg class="i" width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 19 6v5.5c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6Z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg>
           <div><span class="tele__label">Flight mode</span><span class="tele__value" id="mode">...</span></div></div>
         <div class="tele__item"><svg class="i" width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12 6-6 6 6M6 18l6-6 6 6"/></svg>
           <div><span class="tele__label">Altitude</span><span class="tele__value" id="alt">0 m</span></div></div>
@@ -597,6 +621,25 @@ let lastPlan = "", lastState = 0;
 // the battery's colour by charge: green above half, yellow from a quarter, red below (as TRON Fly)
 const batteryTone = level => level > 50 ? { fill: "#22a35a", text: "#1a7f45" } : level >= 25 ? { fill: "#f2b705", text: "#9a6a00" } : { fill: "#e5484d", text: "#c62828" };
 // the mode pill's words and the colour of its dot: "ok" green, "wait" amber, "bad" red
+// A new flight mode (GUIDED, RTL, LAND ...): the cell turns green for a moment and a soft two-note ding plays.
+let lastMode = null, dingSound = null;
+function modeChanged() {
+  const cell = $("mode-cell");
+  cell.classList.remove("is-changed"); void cell.offsetWidth; cell.classList.add("is-changed");     // restart the fade
+  try {
+    dingSound = dingSound || new AudioContext();
+    if (dingSound.state === "suspended") dingSound.resume();
+    [[880, 0], [1320, 0.09]].forEach(([pitch, after]) => {
+      const note = dingSound.createOscillator(), loud = dingSound.createGain(), at = dingSound.currentTime + after;
+      note.type = "sine"; note.frequency.value = pitch;
+      loud.gain.setValueAtTime(0, at);
+      loud.gain.linearRampToValueAtTime(0.12, at + 0.015);
+      loud.gain.exponentialRampToValueAtTime(0.0001, at + 0.45);
+      note.connect(loud).connect(dingSound.destination);
+      note.start(at); note.stop(at + 0.5);
+    });
+  } catch {}                                    // no sound until the page has been clicked once: the green still shows
+}
 function showMode(text, dot) { $("mode").textContent = text; $("mode").style.color = dot === "ok" ? "" : "var(--red)"; }
 async function refresh() {
   try {
@@ -617,12 +660,21 @@ async function refresh() {
       $("battery-fill").style.width = Math.max(1.5, Math.min(1, s.battery_pct / 100) * 13) + "px";
       $("battery-fill").style.fill = tone.fill;
       showMode(s.mode + (s.armed ? " · flying" : " · on the ground"), "ok");
+      if (lastMode && s.mode !== lastMode) modeChanged();
+      lastMode = s.mode;
     } else showMode("No telemetry", "wait");
     // the plan card is only on screen when there is something in it
     $("plan-card").hidden = !(s.running || s.waiting.length || s.paused || s.options.length);
-    $("running").textContent = s.running || "nothing";
-    $("queue").innerHTML = (s.waiting.length ? `<ol class="ag-trip__steps">` + s.waiting.map(w => `<li class="ag-step"><span class="ag-step__dot"></span><div class="ag-step__text"><b>${esc(w)}</b></div></li>`).join("") + "</ol>"
-                                             : `<p class="fbar__empty">nothing</p>`) + (s.paused ? `<div class="tag">Plan paused</div>` : "");
+    const now = s.running ? plain(s.running) : { what: s.paused ? "Paused" : "Hovering", detail: s.paused ? "say resume, or give a new command" : "" };
+    $("now-label").textContent = s.running ? "Now" : "Plan";
+    $("now-dot").className = "now__dot" + (s.running ? "" : s.paused ? " is-paused" : " is-idle");
+    $("running").textContent = now.what;
+    $("running").title = s.running || "";               // the exact command, on hover
+    $("running-detail").textContent = now.detail;
+    $("queue").innerHTML = s.waiting.length ? `<div class="next"><div class="eyebrow next__label">Next</div><ol>` + s.waiting.map((w, i) => {
+      const step = plain(w);
+      return `<li title="${esc(w)}"><span class="next__n">${i + 1}</span><span class="next__what">${esc(step.what)}</span><span class="next__detail">${esc(step.detail)}</span></li>`;
+    }).join("") + "</ol></div>" : "";
     $("resume").classList.toggle("rail__btn--resume", !!s.paused);
     busy = !!s.running;
     // while talking: hand the voice Tron the state quietly, each time the plan moves on and every 10 seconds in flight,
@@ -823,6 +875,35 @@ $("zoom-in").onclick = () => map.zoomIn();
 $("zoom-out").onclick = () => map.zoomOut();
 $("recenter").onclick = () => { if (here) map.easeTo({ center: here, zoom: 17, bearing: 0, pitch: 0, duration: 900 }); };
 
+// A step as the bridge writes it, "move(forward_m=5, right_m=0, up_m=0)", in plain words for the plan card:
+// { what: "Fly forward", detail: "5 m" }. Anything it does not know is shown as it came.
+function plain(text) {
+  const match = /^(the rest of )?(\w+)\((.*)\)$/.exec(text);
+  if (!match) return { what: text, detail: "" };
+  const name = match[2], v = Object.fromEntries(match[3].split(", ").filter(Boolean).map(pair => pair.split("=")));
+  const n = key => Math.abs(Number(v[key]) || 0), m = x => (Math.round(x * 10) / 10) + " m";
+  let step = { what: name.replace(/_/g, " "), detail: match[3] };
+  if (name === "takeoff") step = { what: "Take off", detail: "to " + m(n("alt_m")) };
+  if (name === "land") step = { what: "Land", detail: "" };
+  if (name === "return_home") step = { what: "Return home", detail: "and land" };
+  if (name === "hold") step = { what: "Hold", detail: "" };
+  if (name === "check_in") step = { what: "Check in", detail: "" };
+  if (name === "goto") step = { what: "Fly to point", detail: "at " + m(n("alt_m")) };
+  if (name === "orbit") step = { what: "Orbit", detail: m(n("radius_m")) + " radius, " + n("laps") + (n("laps") === 1 ? " lap" : " laps") };
+  if (name === "turn") {
+    const left = v.direction ? v.direction === "left" : Number(v.degrees) < 0;
+    step = { what: (n("degrees") >= 360 ? "Full spin " : "Turn ") + (left ? "left" : "right"), detail: n("degrees") + "°" };
+  }
+  if (name === "move") {
+    const parts = [["forward_m", "forward", "back"], ["right_m", "right", "left"], ["up_m", "up", "down"]]
+      .filter(([key]) => n(key)).map(([key, plus, minus]) => ({ way: Number(v[key]) > 0 ? plus : minus, far: m(n(key)) }));
+    step = parts.length === 1 ? { what: "Fly " + parts[0].way, detail: parts[0].far }
+                              : { what: "Fly", detail: parts.map(p => p.far + " " + p.way).join(", ") };
+  }
+  if (match[1]) step.what = "Finish: " + step.what.toLowerCase();
+  return step;
+}
+
 // The bridge is asked for the drone's place and heading four times a second. Jumping the picture that seldom looks
 // jerky, so between readings it glides: every screen frame it is drawn a little further along, and it always turns
 // the short way round (from 350 to 10 degrees is 20 degrees right, not 340 left).
@@ -894,7 +975,7 @@ function showMap(s) {
 // Picking a place on the screen is the same as saying it: it goes to whichever Tron you are using.
 function choose(o) {
   const text = `Fly to option ${o.option}, ${o.name}, at latitude ${o.lat}, longitude ${o.lon}.`;
-  if (window.sayToVoice) window.sayToVoice(text); else post("/prompt", { text });
+  if (window.sayToVoice) window.sayToVoice(text); else post("/prompt", { text });     // (the bridge also passes it to a talk in another tab)
 }
 
 // ---- buttons ----
@@ -1056,8 +1137,11 @@ function showChat(chat) {
   // Tron's lines that were not said aloud yet: hand them to the voice agent if we are talking, else play them
   // The page with the talk passes news to the voice Tron. Otherwise one page (and only one, if several are open)
   // reads Tron's typed replies aloud, and stays silent while a talk is going anywhere.
+  fresh.filter(c => c.to_voice && window.typedToVoice).forEach(c => window.typedToVoice(c.text));   // typed elsewhere while we are talking
   fresh.filter(c => c.who !== "you" && !c.spoken).forEach(c => {
-    if (window.tellVoice) window.tellVoice(c.text, c.urgent);
+    if (c.scripted && window.sayScripted) window.sayScripted(c.text);     // "Done.", "Landed.": written by code, said as they are
+    else if (c.scripted) { if (speaker && !talkingSomewhere) speak(c.text); }
+    else if (window.tellVoice) window.tellVoice(c.text, c.urgent);
     else if (speaker && !talkingSomewhere && c.who !== "bridge") speak(c.text);
   });
 }
@@ -1069,7 +1153,8 @@ function speak(text) {
       const r = await fetch("/say", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
       if (!r.ok) throw new Error("no voice");
       const sound = new Audio(URL.createObjectURL(await r.blob()));     // Tron's ElevenLabs voice
-      await new Promise(done => { sound.onended = sound.onerror = done; sound.play().catch(done); });
+      await new Promise(done => { sound.onended = sound.onerror = done; window.hushClip = () => { sound.pause(); done(); }; sound.play().catch(done); });
+      window.hushClip = null;
     } catch { speechSynthesis.speak(new SpeechSynthesisUtterance(text)); }   // fall back to the browser's voice
   });
 }
@@ -1153,12 +1238,20 @@ const TOOLS = ["takeoff", "move", "turn", "goto", "orbit", "land", "return_home"
 let talk = null;                      // the conversation, while one is going
 
 // News from the flight software comes at two speeds. The bridge decides which, not the AI.
-//   urgent  cuts in at once:                 "Sorry to interrupt, the battery is low."
-//   normal  waits until nobody is speaking:  "By the way, we are now at 30 metres."
-let waitingNews = [], tronSpeaking = false, lastSound = 0;
+//   urgent    cuts in at once: a step failed, the battery is low. The voice Tron words it.
+//   news      waits until nobody is speaking: a check-in, a workflow that finished. The voice Tron words it.
+//   scripted  "Done.", "Landed safely at home.": the flight software's own words. They wait until nobody is
+//             speaking, then they are played in Tron's voice as they are, and the voice Tron is told quietly
+//             that it was said. He is not asked to say anything, so he cannot interrupt or add to it.
+let waitingNews = [], waitingScripted = [], tronSpeaking = false, lastSound = 0;
 setInterval(() => {
   const quiet = !tronSpeaking && Date.now() - lastSound > 1500;
-  if (talk && waitingNews.length && quiet) talk.sendUserMessage("[news] " + waitingNews.splice(0).join(" "));
+  if (!talk || !quiet) return;
+  if (waitingScripted.length) {
+    const text = waitingScripted.splice(0).join(" ");
+    lastSound = Date.now() + 1500;                // hold other news back while this plays
+    speak(text);                                  // the voice Tron is not told to say anything: he learns it from the next [state]
+  } else if (waitingNews.length) talk.sendUserMessage("[news] " + waitingNews.splice(0).join(" "));
 }, 300);
 
 // The microphone is only open when you want it to be, so it never hears the room or the ground station by accident.
@@ -1172,7 +1265,26 @@ setInterval(() => {                           // the glow under the prompt bar: 
   const on = open && (!heardVoice || Date.now() - lastVoice < 700) ? "on" : "";
   $("capsule").dataset.voice = on;
   document.querySelectorAll(".chat-compose").forEach(c => c.dataset.voice = on);
+  deadMicCheck(open);
 }, 120);
+
+// A talk can connect with a microphone that delivers nothing at all (seen on the first talk after the page loads).
+// If the microphone is open for 2 seconds and not one sound has arrived in this talk, start the talk again, once.
+let openSince = 0, peak = 0, talkHeard = false, retried = false;
+async function deadMicCheck(open) {
+  if (!open || !talk.getInputVolume) { openSince = 0; return; }
+  if (!openSince) { openSince = Date.now(); peak = 0; }
+  peak = Math.max(peak, talk.getInputVolume());
+  if (peak > 0) talkHeard = true;
+  if (talkHeard || retried || Date.now() - openSince < 2000) return;
+  retried = true;
+  note("the microphone is open but silent: starting the talk again");
+  window.voiceNote = "The microphone was silent. Starting again ...";
+  const old = talk;
+  ended();
+  try { await old.endSession(); } catch (error) {}
+  await start(); setMic();
+}
 function setMic() {
   $("conversation").classList.toggle("on", openMic);
   $("conversation").setAttribute("aria-pressed", openMic);
@@ -1184,8 +1296,17 @@ function setMic() {
                                          : "Hold Space to talk, or type here";
 }
 
+// Holding Space cuts Tron off mid-sentence. Only his voice: the drone carries on with what it is doing.
+// His sound goes off at once, and comes back when he has stopped (ElevenLabs stops him as soon as it hears you).
+let hushed = false;
+function hush() {
+  if (window.hushClip) window.hushClip();
+  if (talk && tronSpeaking) { hushed = true; talk.setVolume({ volume: 0 }); }
+}
+
 function ended(why) {
-  talk = null; window.tellVoice = null; window.sayToVoice = null; window.voiceState = null;
+  hushed = false;
+  talk = null; window.tellVoice = null; window.sayScripted = null; window.typedToVoice = null; window.sayToVoice = null; window.voiceState = null;
   openMic = false;
   $("mic").textContent = "Talk"; setMic();
   window.voiceNote = why ? "Talk ended: " + why + ". Press Talk to start again." : "";
@@ -1202,12 +1323,38 @@ async function connect() {
   try {
     const { signedUrl } = await (await fetch("/voice")).json();
     if (!signedUrl) throw new Error("no voice agent");
+    // Tron can ask for several tools at once ("forward, spin, then home"). They go to the bridge one at a time,
+    // in the order he asked, so the steps join the plan in that order and never overtake each other.
+    let line = Promise.resolve();
+    const inOrder = job => { const result = line.then(job); line = result.catch(() => {}); return result; };
+    // Flying steps carry a number: "step" 1 is the first thing the person asked for, 2 the second, and so on.
+    // Tron often fires all the steps of a request in the same instant, and they can arrive in any order. So the
+    // page waits a moment for the rest, sorts them by their number, and hands them to the bridge in that order.
+    const FLYING = ["takeoff", "move", "turn", "goto", "orbit", "land", "return_home"];
+    let batch = [], batchTimer = null;
+    const sendBatch = () => {
+      const steps = batch.sort((a, b) => a.step - b.step || a.arrived - b.arrived);
+      batch = [];
+      for (const { name, inputs, answer } of steps)
+        answer(inOrder(async () => JSON.stringify(await post("/tool", { name, inputs }))));
+    };
     const clientTools = Object.fromEntries(TOOLS.map(name =>
-      [name, async inputs => JSON.stringify(await post("/tool", { name, inputs: inputs || {} }))]));
+      [name, given => {
+        const { step, ...inputs } = given || {};
+        if (!FLYING.includes(name)) return inOrder(async () => JSON.stringify(await post("/tool", { name, inputs })));
+        return new Promise(answer => {
+          batch.push({ name, inputs, answer, step: Number(step) || 1, arrived: batch.length });
+          clearTimeout(batchTimer);
+          batchTimer = setTimeout(sendBatch, 300);
+        });
+      }]));
     talk = await Conversation.startSession({
       signedUrl, connectionType: "websocket", clientTools,
       onMessage: ({ message, source }) => { lastSound = Date.now(); post("/heard", { who: source === "user" ? "you" : "tron", text: message }); },
-      onModeChange: ({ mode }) => { tronSpeaking = mode === "speaking"; lastSound = Date.now(); },
+      onModeChange: ({ mode }) => {
+        tronSpeaking = mode === "speaking"; lastSound = Date.now();
+        if (!tronSpeaking && hushed) { hushed = false; talk.setVolume({ volume: 1 }); }     // he has stopped: sound back on for his next answer
+      },
       onVadScore: ({ vadScore }) => { heardVoice = true; if (vadScore > 0.6) lastSound = lastVoice = Date.now(); },      // the person is speaking
       onDisconnect: details => {
         const why = details?.reason === "user" ? "" : "the connection dropped (" + words(details) + ")";
@@ -1218,12 +1365,15 @@ async function connect() {
       onStatusChange: ({ status }) => note("status: " + status),
     });
     note("conversation started");
+    openSince = 0; talkHeard = false;
     $("mic").textContent = "End talk";
     setMic();                         // muted unless Space is down or conversation mode is on
     // one memory: give the voice Tron the conversation so far (typed and spoken), quietly
     const before = (window.lastChat || []).filter(c => c.who !== "bridge").map(c => (c.who === "you" ? "person: " : "Tron: ") + c.text);
     if (before.length) talk.sendContextualUpdate("[memory] The conversation so far:\n" + before.join("\n"));
-    waitingNews = [];
+    waitingNews = []; waitingScripted = [];
+    window.sayScripted = text => waitingScripted.push(text);
+    window.typedToVoice = text => talk.sendUserMessage(text);
     window.tellVoice = (text, urgent) => urgent ? talk.sendUserMessage("[urgent] " + text) : waitingNews.push(text);
     // the drone's state, sent quietly (Tron does not answer it)
     window.voiceState = text => talk.sendContextualUpdate("[state] " + text);
@@ -1250,6 +1400,7 @@ $("mic").onpointerup = $("mic").onpointerleave = () => clearTimeout(holdTimer);
 $("mic").onclick = async () => {
   if (wasHeld) return;                // that press was a hold, already dealt with
   if (talk) { await talk.endSession(); return ended(); }
+  retried = false;
   start();
 };
 
@@ -1261,12 +1412,14 @@ window.addEventListener("keydown", async e => {
   if (e.repeat || spaceDown) return;
   if (document.activeElement?.tagName === "BUTTON") document.activeElement.blur();    // or Space would also press that button
   spaceDown = true;
+  hush();
   await start();
   setMic();
 });
 window.addEventListener("keyup", e => {
   if (e.code !== "Space" || !spaceDown) return;
   spaceDown = false;
+  if (talk && !talkHeard) note("Space was held but the microphone gave no sound (peak " + peak + ")");
   setTimeout(setMic, 350);            // a moment more, so the end of your last word is not cut off
 });
 window.addEventListener("blur", () => { spaceDown = false; setMic(); });

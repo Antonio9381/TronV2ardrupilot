@@ -43,6 +43,65 @@ python3 preflight.py
 
 `preflight.py` prints ok, WARN or FAIL for the link, GPS, battery, limits, and the drone's own safety nets (lost RC, lost laptop, low battery, fence). It only reads. Do not fly on a FAIL.
 
+### Setting up on a new computer (real drone)
+
+You do not need the ArduPilot source code or the simulator for a real flight: the drone already has its firmware. Simulation is not a setting. It is only the `--sim` flag on the bridge, so leave it off.
+
+Once per computer:
+
+```bash
+# 1. the code
+git clone https://github.com/Antonio9381/TronV2ardrupilot.git
+cd TronV2ardrupilot && git checkout bas-code
+
+# 2. Python and its three packages
+python3 -m venv ~/venv-ardupilot && source ~/venv-ardupilot/bin/activate
+pip install pymavlink MAVProxy anthropic
+
+# 3. your keys: make the file gcs/.env with these lines (git ignores it, never commit it)
+#      ANTHROPIC_API_KEY=...        the typed Tron
+#      ELEVENLABS_API_KEY=...       the spoken Tron
+#      GOOGLE_PLACES_KEY=...        optional: only for "fly to the nearest park"
+
+# 4. create the Tron voice agent in your ElevenLabs account (it saves its id into gcs/.env)
+cd gcs && python3 voice_agent_setup.py
+```
+
+Once per drone (a new flight controller, or after its settings were reset). With MAVProxy running:
+
+```bash
+python3 setup_drone.py
+```
+
+It sets `AVOID_ENABLE = 0`, `OA_TYPE = 0` and `WP_YAW_BEHAVIOR = 1` (the drone turns to face home when it returns) and `ATC_RATE_WPY_MAX = 100` (how fast it may turn), shows them to you first, and reads them back. Restart the drone afterwards. These settings are saved on the drone, not on the laptop, so a drone that has been set up needs nothing from a new computer. Its safety nets (lost RC, lost laptop, low battery, fence) are yours to set in QGroundControl.
+
+### Before every flight
+
+1. Plug in the SiK radio. Switch on the RC controller, then the drone. Put the drone in the open, 10 m clear all round.
+2. Start MAVProxy, then the bridge **without** `--sim` (the three commands above). The bridge prints `REAL DRONE` and its limits.
+3. If you want QGroundControl, open it now, after MAVProxy. Mute its voice in Application Settings, or it talks over Tron.
+4. Run `python3 preflight.py`. Fix every FAIL and read every WARN. Wait for 8 or more satellites.
+5. Know the RC switches (see below) and keep the RC in your hands, mode switch ready for LOITER.
+
+### Flying
+
+1. Open http://localhost:5336, click the microphone once, wait for "Hold Space to talk".
+2. Hold Space and speak, or type. Start small: "take off to 3 metres", "fly forward 2 metres", "turn right 90 degrees", "land". Try a 90 degree turn before a full spin. Holding Space while Tron is talking cuts him off; the drone carries on.
+3. To stop at any moment: the red Stop button or say "stop" (the drone hovers), or take over on the RC by switching to LOITER.
+4. "Return home" climbs to `RTL_ALT_M`, flies back and lands. Tron says "Landed safely at home." when the motors are off.
+5. Afterwards, everything that happened is in `logs/trace.log`.
+
+### What the first real flights taught us (21 November 2026)
+
+- **Both of ArduPilot's obstacle features must be off**, or the drone will not fly where Tron sends it. `AVOID_ENABLE = 0` (otherwise it will not arm with anything within 60 cm of the lidar) and `OA_TYPE = 0` (otherwise its path planner re-routes every move: it flew 7 m the wrong way on a 1 m move). `OA_TYPE` only changes after a restart. Preflight fails if either is on.
+- **Start MAVProxy before QGroundControl.** Only one program can hold the USB radio. If QGroundControl's save does not stick, read the setting back: its saves can get lost on a busy radio.
+- **The radio loses messages.** So arm, take-off and Stop are sent more than once, and a failed step tells Tron what the drone itself said ("PreArm: ...").
+- **Do not restart the drone unless you must.** Each restart takes about 40 s to find GPS again, drops telemetry, and resets the drone's battery percentage to 99%.
+- **The battery percentage is corrected by the voltage** (`battery()` in `commands_setup.py`). The drone assumes the battery was full when it was switched on. Not yet checked on the real drone.
+- **Know the RC switches before take-off.** Channel 5 is the mode switch (low STABILIZE, middle LOITER, high RTL): take over in LOITER, never STABILIZE with the throttle down. Channel 7 is arm/disarm and channel 8 is the motor stop: either one drops the drone out of the sky.
+- **Return home climbs to 15 m first** (`RTL_ALT_M`).
+- **Read the drone's own flight log when a movement looks wrong.** The trace log only says a step finished. The drone's log (the `.BIN` file on its SD card, or `~/ardupilot/logs` for the simulator) has the turn rate many times a second: that is what showed the fast swings on return home.
+
 Then open http://localhost:5336. The page has four tabs:
 
 - **Fly**: the map, the plan, the prompt box, the Talk button and the flight buttons.
@@ -60,6 +119,7 @@ Then open http://localhost:5336. The page has four tabs:
 | `llm_queue.py` | The plan, and the worker that flies it one step at a time. |
 | `agent.py` | The AI: its instructions and the description of each tool. |
 | `preflight.py` | The checks to run before a real flight. |
+| `setup_drone.py` | Sets up a new flight controller for Tron: the two settings it needs. Run once per drone. |
 | `workflows.py` | Saved workflows and the runner that does them step by step. No AI in it. |
 | `bridge.py` | The front door. Takes requests from the page and hands them to the files above. |
 | `bridge.html` | The page. |
@@ -97,6 +157,12 @@ There are two lines, both first in, first out:
 - **plan**: the steps of a request. Served when urgent is empty and the plan is not paused.
 
 Only one step is ever in the air. When a "now" step cuts in, the running step is cancelled, the drone hovers, and the plan is paused. Tron then asks whether to carry on. "Yes" resumes the plan, "no" clears it.
+
+**Several steps in one sentence.** "Take off, fly forward 5, do a 360, return home" makes Tron call four tools in the same instant, and they can reach the page in any order. So every flying tool carries a `step` number (1 for the first thing asked for, 2 for the second). The page waits a third of a second, sorts the calls by that number, and hands them to the bridge in order (`sendBatch` in `bridge.html`).
+
+**Turns.** `turn` is one ArduPilot command (CONDITION_YAW, relative): this many degrees, left or right, at `TURN_RATE_DEG_S` (100 degrees a second, so a full spin takes 4 s). Left (anticlockwise) is the default. There is no "short way round": a 360 is one full revolution. The drone caps its own turn speed with `ATC_RATE_WPY_MAX`: at the usual 60 a spin takes 6 s.
+
+**Return home.** The drone turns to face home, flies back nose-first, and turns back to its take-off heading before landing (`WP_YAW_BEHAVIOR = 1`, set by the bridge when it starts). Those turns are the drone's own, at `ATC_RATE_WPY_MAX`.
 
 A step that was cut off goes back to the front of the plan, so "carry on" finishes it. `goto`, `orbit`, `land` and `return_home` are simply run again, because they aim at a fixed place. A `move` is finished as a `goto` to the point it was heading for, so "5 m forward" is never flown twice. A `turn` is just dropped.
 
@@ -163,8 +229,10 @@ There is one flight queue. The conversation is not in it. News goes up to Tron a
 
 | Speed | When | What Tron says |
 |---|---|---|
-| **urgent** | a step failed or was refused, low battery, the pilot or a failsafe took over, telemetry lost | Cuts in: "Sorry to interrupt, the battery is low ..." |
-| **normal** | the plan finished, a workflow finished, a check-in was reached | Waits until nobody is speaking: "By the way, we are now at 30 metres." |
+| **urgent** | a step failed or was refused, low battery, the pilot or a failsafe took over, telemetry lost in the air | Cuts in at once. Tron words it and suggests one thing to do. |
+| **normal** | a workflow finished, a check-in was reached | Waits until nobody is speaking. Tron words it in one sentence. |
+| **scripted** | a landing or a return home finished | Code writes the words (`done_line` in `llm_queue.py`): "Landed." or "Landed safely at home." They are played in Tron's voice once nobody is speaking. The AI is not asked. |
+| **silent** | a take-off, move, turn or orbit finished | Nothing is said. The person can see it. Tron is told quietly so he knows. |
 
 The queue sends its news from `tell()` in `llm_queue.py`. The battery, mode and telemetry checks are `watch()` in `bridge.py`.
 

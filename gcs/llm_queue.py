@@ -37,6 +37,7 @@ paused = False
 lock = threading.RLock()        # one thread at a time may change the four things above
 steps_in_request = {}           # request number -> how many steps it has added, for "step 2/4"
 results = []                    # what finished since the LLM was last told
+finished = []                   # the same steps as (name, inputs), for the line said when the plan is done
 added = {}                      # request number -> the step it added last (the workflow runner watches its step this way)
 news = None                     # the bridge sets this: a function(text, urgent) that tells Tron, who tells the person
 
@@ -113,7 +114,9 @@ def add(name, inputs, when, request, tier=chain.PROMPT, quiet=False):
                 return step["result"]
             enqueue(plan, step)
             drone.trace("queued", f"#{request} {step['number']}. {describe(step)}")
-            answer = {"status": "queued", "position_in_plan": len(plan) + (1 if running else 0)}
+            ahead = len(plan) - 1 + (1 if running else 0)        # steps that will fly before this one
+            answer = ({"status": "started", "reason": "the drone is doing it now"} if not ahead else
+                      {"status": "added to the plan", "steps_before_it": ahead})
     if when == "plan":
         return refused_at_once(step) or answer
     with lock:
@@ -258,17 +261,32 @@ def work():
                 paused = bool(plan)
                 continue
             results.append(f"{describe(step)} {result['status']}: {result.get('reason', '')}")
+            finished.append((step["name"], step["inputs"]))
             if result["status"] != "done":
                 empty(urgent)
                 paused = bool(plan)                     # do not fly on past a step that did not work
                 tell(f"A step did not work. {'; '.join(results)}."
                      + (f" {len(plan)} later steps are paused." if plan else ""), urgent=True)
             elif not urgent and not plan:
-                tell(f"All steps are finished. {'; '.join(results)}.", urgent=False)
+                tell(f"All steps are finished. {'; '.join(results)}.", urgent=False, say=done_line(finished))
 
 
-def tell(text, urgent):
-    """Send news up to Tron. urgent=True cuts into the conversation; False waits until nobody is speaking."""
+def done_line(steps):
+    """What Tron says when everything asked for is finished. Written here, in code: the AI is not asked.
+
+    Only the end of a flight is worth saying: "Landed." and "Landed safely at home."
+    Everything else (a take-off, a move, a turn) finishes silently: the person can see it. '' means say nothing.
+    """
+    name, inputs = steps[-1]
+    return {"land": "Landed.", "return_home": "Landed safely at home."}.get(name, "")
+
+
+def tell(text, urgent, say=None):
+    """Send news up to Tron. urgent=True cuts into the conversation; False waits until nobody is speaking.
+
+    say: the exact words to speak, or '' for silence. When given, Tron is not asked to phrase anything.
+    """
     results.clear()
+    finished.clear()
     if news:
-        threading.Thread(target=news, args=(text, urgent), daemon=True).start()
+        threading.Thread(target=news, args=(text, urgent, say), daemon=True).start()

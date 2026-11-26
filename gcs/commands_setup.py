@@ -73,6 +73,16 @@ def connect(address=ADDRESS):
 
 # ---- reading telemetry ----
 latest = {}     # the newest message of each kind, and when it arrived
+said = []       # what the drone itself has said lately (its STATUSTEXT messages): (text, when)
+
+
+def drone_said(seconds=15):
+    """The drone's own words from the last few seconds, e.g. why it will not arm. '' if it said nothing."""
+    words = []
+    for text, when in said:
+        if time.time() - when < seconds and text not in words:
+            words.append(text)
+    return "; ".join(words)
 
 
 def listen():
@@ -87,6 +97,11 @@ def listen():
                     continue                      # QGroundControl's or MAVProxy's heartbeat, not the drone's
                 drone.target_system = msg.get_srcSystem()
                 drone.target_component = msg.get_srcComponent()
+            if msg.get_type() == "STATUSTEXT":    # the drone speaking: keep it, and log it unless it is a repeat
+                if not any(text == msg.text and time.time() - when < 60 for text, when in said):
+                    trace("drone", msg.text)
+                said.append((msg.text, time.time()))
+                del said[:-50]
             latest[msg.get_type()] = (msg, time.time())
 
 
@@ -143,8 +158,69 @@ def home():
         drone.mav.command_long_send(drone.target_system, drone.target_component,
                                     mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE, 0,
                                     mavutil.mavlink.MAVLINK_MSG_ID_HOME_POSITION, 0, 0, 0, 0, 0, 0)
-    h = read("HOME_POSITION")
-    return h.latitude / 1e7, h.longitude / 1e7
+    global last_home
+    try:
+        h = read("HOME_POSITION")
+    except TimeoutError:
+        if last_home:                 # the radio lost the question or the answer: home has not moved, use the last one
+            return last_home
+        raise
+    last_home = h.latitude / 1e7, h.longitude / 1e7
+    return last_home
+
+
+last_home = None
+
+
+def has_position():
+    """True when the GPS has a real fix. Without one the drone reports 0, 0: a point off the coast of Africa."""
+    gps = read("GPS_RAW_INT", max_age=5)
+    return gps.fix_type >= 3 and (gps.lat != 0 or gps.lon != 0)
+
+
+def ready_to_arm():
+    """True when the drone's own pre-arm checks all pass (the 'Ready' in QGroundControl)."""
+    return bool(read("SYS_STATUS").onboard_control_sensors_health & mavutil.mavlink.MAV_SYS_STATUS_PREARM_CHECK)
+
+
+# ---- battery ----
+# The drone works out its percentage by counting the charge used since it was switched on, and it assumes the
+# battery was full at that moment. Plug in a half-used battery, or restart the drone, and it says 99% again.
+# The voltage does not lie when the motors are off, so on the ground we compare the two and remember how far
+# out the drone's figure is. In the air the voltage sags under load, so there we keep using that same correction.
+RESTING_CELL = [(4.20, 100), (4.15, 95), (4.11, 90), (4.08, 85), (4.02, 80), (3.98, 75), (3.95, 70), (3.91, 65),
+                (3.87, 60), (3.85, 55), (3.84, 50), (3.82, 45), (3.80, 40), (3.79, 35), (3.77, 30), (3.75, 25),
+                (3.73, 20), (3.71, 15), (3.69, 10), (3.61, 5), (3.27, 0)]      # volts per cell, motors off -> percent
+cells = None                    # how many cells the battery has, worked out from the drone's MOT_BAT_VOLT_MAX setting
+cells_asked = 0
+battery_too_high = 0            # how many percent the drone's own figure is above the truth
+
+
+def resting_percent(volts_per_cell):
+    """How full a LiPo cell is, from its voltage with the motors off."""
+    if volts_per_cell >= RESTING_CELL[0][0]:
+        return 100
+    for (high_v, high_pct), (low_v, low_pct) in zip(RESTING_CELL, RESTING_CELL[1:]):
+        if volts_per_cell >= low_v:
+            return low_pct + (high_pct - low_pct) * (volts_per_cell - low_v) / (high_v - low_v)
+    return 0
+
+
+def battery():
+    """Battery percent (corrected by the voltage) and volts. Percent is -1 if the drone reports none."""
+    global cells, cells_asked, battery_too_high
+    status = read("SYS_STATUS")
+    volts, percent = status.voltage_battery / 1000, status.battery_remaining
+    if percent < 0:
+        return -1, round(volts, 1)
+    if cells is None and time.time() - cells_asked > 30:        # ask once; again later if the radio lost it
+        cells_asked = time.time()
+        full_volts = get_setting("MOT_BAT_VOLT_MAX")
+        if full_volts is not None:
+            cells = round(full_volts / 4.2)                     # 16.8 V -> 4 cells. 0 = not set: no correction
+    if cells and not armed():
+        battery_too_high = max(0, percent - resting_percent(volts / cells))
+    return max(0, round(percent - battery_too_high)), round(volts, 1)
 
 
 # ---- small bits of geometry ----
@@ -215,6 +291,17 @@ def send_target(lat, lon, alt_m, heading=None):
             0 if heading is None else math.radians(heading), 0)
 
 
+def send_turn(degrees, rate_deg_s, way):
+    """Tell the drone: turn this many degrees from where you face now, at this rate. way is 1 (right) or -1 (left).
+
+    This is ArduPilot's own turn command (CONDITION_YAW, relative). It goes the way it is told, all the way round.
+    """
+    with link:
+        drone.mav.command_long_send(drone.target_system, drone.target_component,
+                                    mavutil.mavlink.MAV_CMD_CONDITION_YAW, 0,
+                                    degrees, rate_deg_s, way, 1, 0, 0, 0)
+
+
 def send_speed(forward_ms, right_ms, up_ms, turn_deg_s):
     """Fly at this speed, relative to where the drone is facing, until told otherwise.
 
@@ -244,7 +331,9 @@ def halt():
     if mode() in ("LAND", "RTL") and mode() == code_mode and altitude() > 1:
         set_mode("GUIDED")
     if mode() == "GUIDED":
-        stop()
+        for _ in range(3):              # the radio can lose a message: say it three times
+            stop()
+            time.sleep(0.15)
 
 
 def wait_to_arrive(remaining, close_enough, unit, timeout=90):
@@ -288,9 +377,25 @@ def fly_and_wait(lat, lon, alt_m, heading=None):
     if refusal:
         return refusal
 
+    # "Arrived" means on the point and stopped, not just near it. A drone drifting through the half-metre
+    # circle around the point has not arrived: on a 1 m move that would call it done at half way.
+    start = left_at_start = near_since = resent = None
+
     def remaining():
+        nonlocal start, left_at_start, near_since, resent
         now_lat, now_lon, now_alt, _ = position()
-        return math.hypot(metres_between(now_lat, now_lon, lat, lon), now_alt - alt_m)
+        left = math.hypot(metres_between(now_lat, now_lon, lat, lon), now_alt - alt_m)
+        if start is None:
+            start, left_at_start = time.time(), left
+        if not resent and time.time() - start > 2 and left > left_at_start - 0.2 and left > 0.5:
+            resent = True                         # 2 s and it has not set off: the radio lost the target, send it again
+            send_target(lat, lon, alt_m, heading)
+        if left > 0.5:
+            near_since = None
+            return left
+        near_since = near_since or time.time()    # inside the last half metre: wait for it to settle on the point
+        settled = (left <= 0.25 and speed() < 0.3) or time.time() - near_since > 5    # GPS wanders: 5 s is long enough
+        return 0 if settled else left
 
     global speed_changed
     if speed_changed:                    # the speed was changed during the last move: refresh it first
@@ -299,7 +404,7 @@ def fly_and_wait(lat, lon, alt_m, heading=None):
         time.sleep(0.5)
     send_target(lat, lon, alt_m, heading)
     allowed = 90 + 2 * remaining()       # seconds: long flights get longer, enough even at the slowest speed
-    problem = wait_to_arrive(remaining, close_enough=0.5, unit="m", timeout=allowed)
+    problem = wait_to_arrive(remaining, close_enough=0, unit="m", timeout=allowed)
     return problem or done(f"arrived, {metres_between(*home(), lat, lon):.0f} m from home at {altitude():.1f} m")
 
 
@@ -314,10 +419,21 @@ def set_mode(name, timeout=5):
 
 
 def arm(timeout=10):
-    """Start the motors. True if the drone agreed."""
-    with link:
-        drone.arducopter_arm()
-    return wait_until(armed, timeout)
+    """Start the motors. True if the drone agreed.
+
+    The radio can lose a message, so ask again every 2 seconds until the drone is armed or time runs out.
+    """
+    asked = 0
+    def armed_yet():
+        nonlocal asked
+        if armed():
+            return True
+        if time.time() - asked > 2:
+            asked = time.time()
+            with link:
+                drone.arducopter_arm()
+        return False
+    return wait_until(armed_yet, timeout)
 
 
 def send_takeoff(alt_m):

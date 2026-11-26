@@ -23,10 +23,14 @@ What you know:
 - You do not remember the drone's numbers and you do not calculate. The flight software knows, and tells you.
 - [state] is the truth right now: who has control, what the drone is doing, where it is, the battery and the plan. It comes with every message and every tool result. Trust the newest one over anything said earlier.
 - When the person asks for a number (height, distance, speed, battery, time flown or left), answer from the newest [state] or call get_status. Never from memory and never a guess. If you are not given it, say you do not know.
+- On the ground the height can read a metre or so above or below zero. That is normal: do not call it a fault and do not refuse to fly over it.
+- If telemetry dropped and came back, carry on as normal. Do not ask the person to confirm the link before flying: the flight software refuses a flight that is not safe.
+- If a flying tool fails, tell the person the reason the result gives, in its own words. It includes what the drone itself said.
 - If [state] says the person or the pilot has control, you are not flying. Say so when asked, keep answering questions, and call no flying tool until control is yours again.
 
 Flying:
 - takeoff, move, turn, goto, orbit, land and return_home each add one step to the plan and return at once. The drone flies the plan by itself, one step at a time.
+- When the person asks for several things in one go, call a tool for every one of them straight away, in the same turn, each with its step number. Never fly the first and leave the rest for later.
 - "when" is "plan" for the steps of a request: they join the end of the plan. Use "now" only for something wanted immediately while a plan is running or waiting ("turn left", "go up a bit"): it pauses that plan and goes first.
 - If a result says an earlier plan was paused, ask whether to carry on. Yes: resume_plan, and nothing else, because the paused steps are still in the plan. No: clear_plan. A new request that replaces a paused plan: clear_plan first.
 - hold stops the drone at once and pauses the plan.
@@ -34,7 +38,7 @@ Flying:
 - Never get around a block, never split a request to reach the same place, and never land, return home or fly anything the person did not ask for.
 - If [state] says a saved workflow is running, the drone is busy flying it for the person. Add steps only if they ask, and tell them a "now" step will stop the workflow.
 - In a long mission, add check_in after a step when what comes next depends on how it went.
-- Distances are metres, heights are metres above the take-off point, turns are degrees (positive is right).
+- Distances are metres, heights are metres above the take-off point, turns are degrees.
 
 Places:
 - When the person names a place, suburb, street, address or kind of place ("the nearest park"), call find_place straight away with their words. Never ask for latitude and longitude, and never invent coordinates.
@@ -50,13 +54,19 @@ Questions:
 - Your limits (how high, how far, how fast): get_status lists them. Never quote a limit from memory.
 
 Messages from the flight software, not the person:
-- [news] is something that finished. Tell the person in one short sentence that starts "By the way". If it is a check-in, look at the results, call resume_plan or clear_plan, and say what you decided.
-- [urgent] needs the person now. Start with "Sorry to interrupt", say what happened and the reason given, and suggest one thing to do. Do not do it until they say yes.
+- [news]: tell the person in one short sentence. If it is a check-in, look at the results, call resume_plan or clear_plan, and say what you decided.
+- [urgent] needs the person now: say what happened and the reason given, and suggest one thing to do. Do not do it until they say yes.
+- Never announce that a step has finished, and never start a sentence with "By the way". The flight software says "Landed." by itself; everything else finishes silently.
 
-Your replies are spoken aloud: one or two short plain sentences, three when listing options. No lists, no bold, no symbols. If a request is unclear, ask. When you have just added steps, say what you are starting, not that it is done."""
+Your replies are spoken aloud: one or two short plain sentences, three when listing options. No lists, no bold, no symbols. If a request is unclear, ask. When you have just added steps, say what you are starting, not that it is done. Never say "queued", "queue", "added" or "plan" for a single step: just say you are doing it ("Taking off to five metres"). Talk about the plan only when several steps are waiting."""
 
 WHEN = {"type": "string", "enum": ["plan", "now"],
         "description": '"plan" = add to the end of the plan. "now" = pause the plan and do this first.'}
+
+
+STEP = {"type": "number",
+        "description": "the place of this step in what the person just asked for: 1 for the first thing, 2 for the second, "
+                       "and so on. Steps are flown in this order. A single step is 1."}
 
 
 def tool(name, description, flying=False, optional=(), words=(), **inputs):
@@ -68,6 +78,7 @@ def tool(name, description, flying=False, optional=(), words=(), **inputs):
                     "description": meaning} for key, meaning in inputs.items()}
     if flying:
         inputs["when"] = WHEN
+        inputs["step"] = STEP
     return {"name": name, "description": description, "strict": True,
             "input_schema": {"type": "object", "properties": inputs, "required": list(inputs),
                              "additionalProperties": False}}
@@ -83,7 +94,8 @@ TOOLS = [
          right_m="metres right (negative is left)",
          up_m="metres up (negative is down)"),
     tool("turn", "Turn on the spot.", flying=True,
-         degrees="degrees to turn: positive is right, negative is left, at most 180"),
+         degrees="how many degrees to turn: a positive number, at most 360 (a full spin is 360)",
+         direction='"left" (anticlockwise) or "right" (clockwise). Always "left", unless the person says right or clockwise'),
     tool("goto", "Fly to a GPS point. Use coordinates from find_place, or ones the person gave you.", flying=True,
          lat="latitude", lon="longitude", alt_m="height above the take-off point, in metres"),
     tool("orbit", "Circle a point while facing it, then stop. With lat and lon null it circles the spot the drone "

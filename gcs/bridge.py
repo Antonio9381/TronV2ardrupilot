@@ -84,6 +84,7 @@ def do_tool(name, inputs, request):
     """Flying tools go to the queue; the rest run right here, right now."""
     global options, options_request
     if name in chain.FLYING:
+        inputs.pop("step", None)                        # only for putting steps in order (the page does that for speech)
         if chain.manual:
             return drone.blocked("manual control is on: the keyboard is flying")
         if "lat" in inputs:
@@ -119,8 +120,12 @@ def state():
     try:
         lat, lon, alt, heading = drone.position()
         mode, armed, step = drone.mode(), drone.armed(), llm_queue.running
+        battery = drone.battery()[0]
+        if not drone.has_position():
+            return (f"The drone has no GPS position yet, so where it is and how far it is from home are unknown. "
+                    f"It cannot fly until the GPS has a fix. Motors {'ON' if armed else 'off'}, "
+                    f"battery {'level unknown' if battery < 0 else f'{battery}%'}. {plan}.")
         from_home = drone.metres_between(*(home_at or drone.home()), lat, lon)
-        battery = drone.read("SYS_STATUS").battery_remaining
     except TimeoutError:
         return f"No telemetry from the drone: where it is and its battery are unknown. {plan}."
 
@@ -154,21 +159,55 @@ def state():
 
 
 def prompt(text):
-    """Typed words from the person."""
+    """Typed words from the person.
+
+    One Tron at a time: while a spoken conversation is going, typed words join that conversation (the page
+    with the talk passes them on), so the two Trons never both fly the drone.
+    """
+    if time.time() - voice_seen < 3:
+        chat.append({"n": len(chat) + 1, "who": "you", "text": text, "spoken": True, "to_voice": True})
+        agent.heard(f"person: {text}")
+        return "(passed to the spoken conversation)"
     say("you", text)
     reply = agent.ask(text, run_tool, state, next_request())
     say("tron", reply)
     return reply
 
 
-def news(event, urgent):
+STARTING = {"takeoff": "Taking off now.", "land": "Landing now.", "return_home": "Returning home now.",
+            "move": "Moving now.", "turn": "Turning now.", "orbit": "Orbiting now.", "goto": "Flying there now."}
+tron_spoke = None            # the number of the last spoken request the voice Tron answered out loud
+
+
+def say_start(name, request):
+    """The voice Tron sometimes starts a step without a word. If he has said nothing 2 seconds on, the code says it."""
+    global tron_spoke
+    time.sleep(2)
+    if tron_spoke == request:
+        return
+    tron_spoke = request
+    line = STARTING.get(name, "Doing that now.")
+    drone.trace("reply", f"#{request or 0} (scripted) {line}")
+    agent.heard(f"Tron said: {line}")
+    chat.append({"n": len(chat) + 1, "who": "tron", "text": line, "spoken": False, "scripted": True})
+
+
+def news(event, urgent, say=None):
     """Something the person should hear: a plan finished, a step failed, the battery is low.
 
-    urgent=True cuts into the conversation ("Sorry to interrupt ...").
-    urgent=False waits until nobody is speaking ("By the way ...").
-    While a spoken conversation is going, the page hands it to the voice Tron, who says it.
-    Otherwise the typed Tron turns it into a sentence.
+    say: the exact words, written by code ("Landed.", "Landed safely at home."), or '' for silence. They are
+         spoken as they are, in Tron's voice, once nobody is talking. The AI is not asked, so it cannot interrupt.
+    Without say, the AI puts the event into a sentence:
+      urgent=True cuts into the conversation (a step failed, low battery, the pilot took over).
+      urgent=False waits until nobody is speaking (a check-in, a workflow that finished).
+    While a spoken conversation is going, the page hands it to the voice Tron. Otherwise the typed Tron gets it.
     """
+    if say is not None:                  # the steps finished: say the scripted words, or nothing at all
+        drone.trace("done", f"#{voice_request or 0} {say or '(silent)'}  ({event})")
+        agent.heard(f"flight software: {event}" + (f"\nTron said: {say}" if say else ""))    # both Trons remember it happened
+        if say:
+            chat.append({"n": len(chat) + 1, "who": "tron", "text": say, "spoken": False, "scripted": True})
+        return
     if time.time() - voice_seen < 3:
         drone.trace("urgent" if urgent else "news", f"#{voice_request or 0} (to voice) {event}")
         agent.heard(f"flight software: {event}")
@@ -182,19 +221,26 @@ def watch():
 
     This is plain code: it decides what is urgent, not the AI.
     """
-    battery_told, last_mode, lost = 100, None, False
+    battery_told, last_mode, lost, armed = 100, None, False, False
     while True:
         time.sleep(1)
         try:
-            battery, mode, armed = drone.read("SYS_STATUS").battery_remaining, drone.mode(), drone.armed()
+            battery, mode, now_armed = drone.battery()[0], drone.mode(), drone.armed()
         except TimeoutError:
             if not lost:
                 lost = True
-                news("Telemetry from the drone is lost. Its position and battery are unknown.", urgent=True)
+                if armed:           # in the air this is urgent. On the ground (a restart, a loose plug) the page shows it: no need to talk
+                    news("Telemetry from the drone is lost. Its position and battery are unknown.", urgent=True)
+                else:
+                    drone.trace("link", "telemetry lost (drone on the ground)")
             continue
         if lost:
             lost = False
-            news("Telemetry from the drone is back.", urgent=False)
+            if armed:
+                news("Telemetry from the drone is back.", urgent=False)
+            else:
+                drone.trace("link", "telemetry back")
+        armed = now_armed
 
         for level, word in ((LOW_BATTERY_PCT, "low"), (CRITICAL_BATTERY_PCT, "critically low")):
             if armed and 0 <= battery <= level < battery_told:      # below 0 = the drone does not report a percentage
@@ -242,31 +288,36 @@ trail_armed = False
 flight_started = 0      # when the drone last armed
 flight_s = 0            # how long this flight has lasted (it stays on screen after landing)
 flown_m = 0             # how far the drone has travelled this flight, along its path
+flown_from = None       # the last point the distance was counted from
 
 
 def status():
-    global home_at, home_checked, trail_armed, flight_started, flight_s, flown_m
+    global home_at, home_checked, trail_armed, flight_started, flight_s, flown_m, flown_from
     try:
-        if time.time() - home_checked > 10:             # home only changes at take-off: look now and then
+        if time.time() - home_checked > 30:             # home only changes at take-off: look now and then
             home_checked = time.time()
             home_at = list(drone.home())
         lat, lon, alt, heading = drone.position()
-        battery = drone.read("SYS_STATUS")
+        battery = drone.battery()[0]
         if drone.armed():                               # the trail: where the drone has flown since it last armed
             if not trail_armed:                         # a new flight: start the trail, the clock and the distance again
                 trail.clear()
-                flight_started, flown_m = time.time(), 0
+                flight_started, flown_m, flown_from = time.time(), 0, (lat, lon)
             flight_s = round(time.time() - flight_started)
-            if not trail or drone.metres_between(*trail[-1], lat, lon) > 0.5:
-                if trail:
-                    flown_m += drone.metres_between(*trail[-1], lat, lon)
+            # distance: count it while the drone is really moving. A hovering drone's GPS wanders a little,
+            # and that must not add up, so small steps only count when it has some speed.
+            step = drone.metres_between(*flown_from, lat, lon)
+            if step > 0.5 or (step > 0.05 and drone.speed() > 0.25):
+                flown_m += step
+                flown_from = (lat, lon)
+            if not trail or drone.metres_between(*trail[-1], lat, lon) > 0.5:      # the line on the map: a point every half metre
                 trail.append([lat, lon])
                 del trail[:-5000]
         trail_armed = drone.armed()
         now = {"connected": True, "mode": drone.mode(), "armed": drone.armed(),
                "lat": lat, "lon": lon, "altitude_m": round(alt, 1), "heading": round(heading),
                "speed_ms": round(drone.speed(), 1), "flight_s": flight_s, "distance_m": round(flown_m, 1),
-               "battery_pct": battery.battery_remaining}
+               "battery_pct": battery, "has_position": drone.has_position()}
     except TimeoutError:
         now = {"connected": False}
     with llm_queue.lock:
@@ -354,12 +405,14 @@ class Handler(BaseHTTPRequestHandler):
             self.reply((HERE / "bridge.html").read_bytes(), "text/html")
 
     def do_POST(self):
-        global keys, keys_at, voice_request
+        global keys, keys_at, voice_request, tron_spoke
         sent = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if self.path == "/prompt":
             self.reply({"reply": prompt(sent["text"])})
         elif self.path == "/tool":
             result = run_tool(sent["name"], dict(sent.get("inputs", {})), voice_request or next_request())
+            if result["status"] == "started":
+                threading.Thread(target=say_start, args=(sent["name"], voice_request), daemon=True).start()
             agent.heard(f"Tron called {sent['name']}({sent.get('inputs', {})}): {result['status']} {result.get('reason', '')}")
             self.reply(result)
         elif self.path == "/command":
@@ -393,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/heard":
             if sent["who"] == "you":            # a new spoken request: its tool calls share one number
                 voice_request = next_request()
+            if sent["who"] != "you":
+                tron_spoke = voice_request
             drone.trace("user" if sent["who"] == "you" else "reply", f"#{voice_request or 0} (voice) {sent['text']}")
             say(sent["who"], sent["text"], spoken=True)
             agent.heard(f"{'person' if sent['who'] == 'you' else 'Tron'}: {sent['text']}")
@@ -419,8 +474,8 @@ if __name__ == "__main__":
         raise SystemExit("This is a real drone, not the simulator. Start again without --sim.")
     print(f"{'simulator' if is_simulator else 'REAL DRONE'}: one move up to {commands.MAX_MOVE_M} m, "
           f"up to {commands.MAX_FROM_HOME_M} m from home, up to {commands.MAX_ALT_M} m high")
-    # Face the way it is flying on the way home too. ArduPilot's own default keeps the old heading
-    # in return-home, so the drone can fly home backwards. 1 = always face the next point.
+    # On return home the drone turns to face home, so it flies back nose-first (ArduPilot's WP_YAW_BEHAVIOR 1).
+    # It makes that turn itself, at its own top turn speed (ATC_RATE_WPY_MAX). 0 here means it never turns by itself.
     if not drone.set_setting("WP_YAW_BEHAVIOR", 1):
         print("could not set WP_YAW_BEHAVIOR: the drone may fly home without turning to face home")
     llm_queue.news = workflows.news = news
