@@ -28,7 +28,7 @@ What the app can ask for:
     GET  /voice     a one-time link for a spoken conversation with the ElevenLabs voice agent
     POST /heard     {"who": "you", "text": "..."}   what was said in that conversation, for the trace
 """
-import json, mimetypes, threading, time, urllib.request
+import json, math, mimetypes, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import commands
@@ -54,6 +54,8 @@ chat = []               # the conversation, for the page: {"n": 1, "who": "you" 
 requests = 0            # every prompt gets a number, so each trace line can be tied back to it
 voice_request = None    # the number of the spoken request the voice agent is working on
 voice_seen = 0          # when the page last said a spoken conversation is going
+waypoints = []          # [lat, lon, orbit radius] points on the map, in the order to fly them. The person clicks them, or Tron sets them.
+                        # radius 0 is a point to fly to; a radius makes it a point to circle once
 options = []            # the places find_place last found, shown on the map for the person to pick from
 options_request = None  # the request those places were found for
 home_at = None          # where home is, looked up now and then for the map
@@ -80,9 +82,66 @@ def run_tool(name, inputs, request):
     return {**result, "state": state()}
 
 
+def given(inputs):
+    """Only the inputs that were really given. The voice agent fills an input it wants to leave out with
+    the word "null" (that broke orbit on the first real flight: the centre arrived as "null", not as nothing)."""
+    return {k: v for k, v in inputs.items() if v is not None and str(v).strip().lower() not in ("null", "none", "")}
+
+
+def fly_waypoints(when, request, tier):
+    """One step for each waypoint on the map, in order, at the height the drone is at when it gets to that step:
+    a goto, or one lap of an orbit if the person made it an orbit point."""
+    if chain.manual:
+        return drone.blocked("manual control is on: the keyboard is flying")
+    if not waypoints:
+        return drone.blocked("there are no waypoints on the map. The person adds them by clicking the map, or asks you to set some")
+    answers = []
+    for lat, lon, radius in waypoints:
+        step = ("orbit", {"radius_m": radius, "laps": 1, "lat": lat, "lon": lon}) if radius else ("goto", {"lat": lat, "lon": lon})
+        answers.append(llm_queue.add(*step, "plan" if answers else when, request, tier))
+    if answers[0]["status"] in ("blocked", "failed"):
+        return answers[0]
+    return {**answers[0], "reason": f"flying to the {len(waypoints)} waypoints on the map, in order"}
+
+
+WAYPOINT_FAN_DEG = 120      # set_waypoints spreads its points over this angle, centred on where the drone is facing
+WAYPOINT_DISTANCE_M = 40    # and puts them this far from the drone, unless the person gives a distance
+
+
+def set_waypoints(count, distance_m=None):
+    """Tron puts waypoints on the map himself: "set 2 waypoints". The person did not say where, so this code picks
+    the spots (Tron never works out coordinates): a fan in front of the drone, left to right, all the same distance
+    away. One waypoint goes straight ahead. They replace the waypoints already on the map. Nothing flies yet."""
+    count, distance_m = int(count), float(distance_m or WAYPOINT_DISTANCE_M)
+    if not 1 <= count <= 8:
+        return drone.blocked("you can set 1 to 8 waypoints at a time")
+    if not drone.has_position():
+        return drone.blocked("the drone has no GPS position yet, so there is nowhere to measure the waypoints from")
+    lat, lon, _, heading = drone.position()
+    points = []
+    for i in range(count):
+        off_nose = WAYPOINT_FAN_DEG * (i / (count - 1) - 0.5) if count > 1 else 0     # 2 points: 60 left, 60 right
+        bearing = math.radians(heading + off_nose)
+        point = drone.shifted(lat, lon, distance_m * math.cos(bearing), distance_m * math.sin(bearing))
+        from_home = drone.metres_between(*(home_at or drone.home()), *point)
+        if from_home > commands.MAX_FROM_HOME_M:
+            return drone.blocked(f"a waypoint {distance_m:.0f} m away would be {from_home:.0f} m from home, "
+                                 f"the limit is {commands.MAX_FROM_HOME_M} m")
+        points.append([*point, 0])
+    waypoints[:] = points
+    return {**drone.done(f"{count} waypoints are on the map, {distance_m:.0f} m from the drone. Nothing is flying yet: "
+                         f"fly_waypoints flies them"), "waypoints_on_map": count}
+
+
 def do_tool(name, inputs, request):
     """Flying tools go to the queue; the rest run right here, right now."""
     global options, options_request
+    if name == "set_waypoints":
+        answer = set_waypoints(**given(inputs))
+        drone.trace("command", f"#{request} set_waypoints({', '.join(f'{k}={v}' for k, v in given(inputs).items())})  {answer['status']}  {answer['reason']}")
+        return answer
+    if name == "fly_waypoints":
+        return fly_waypoints(inputs.get("when", "plan"), request, chain.PROMPT)
     if name in chain.FLYING:
         inputs.pop("step", None)                        # only for putting steps in order (the page does that for speech)
         if chain.manual:
@@ -90,8 +149,7 @@ def do_tool(name, inputs, request):
         if "lat" in inputs:
             options = []                                # a place was chosen: take the choices off the map
         when = inputs.pop("when", "plan")
-        inputs = {k: v for k, v in inputs.items() if v is not None}
-        return llm_queue.add(name, inputs, when, request)
+        return llm_queue.add(name, given(inputs), when, request)
     if name == "check_in":
         return llm_queue.add("check_in", {"note": inputs.get("note", "")}, "plan", request)
     if name == "hold":
@@ -101,7 +159,9 @@ def do_tool(name, inputs, request):
     if name == "clear_plan":
         return llm_queue.clear(request)
     if name in chain.INSTANT:
-        result = commands.run(name, note=f"#{request} ", **{k: v for k, v in inputs.items() if v is not None})
+        result = commands.run(name, note=f"#{request} ", **given(inputs))
+        if name == "get_status":
+            result["waypoints_on_map"] = len(waypoints)
         if name == "find_place" and "places" in result:
             # Shown on the map for the person to pick from. Several lookups in one request ("the airport and
             # a restaurant") are all kept and numbered on, so the number Tron says is the number on the map.
@@ -328,7 +388,7 @@ def status():
                  "route": [[s["inputs"]["lat"], s["inputs"]["lon"]]
                            for s in ([llm_queue.running] if llm_queue.running else []) + list(llm_queue.urgent) + list(llm_queue.plan)
                            if "lat" in s["inputs"]]}
-    return {**now, **queue, "home": home_at, "trail": trail, "options": options, "control": "manual" if chain.manual else "ai",
+    return {**now, **queue, "home": home_at, "trail": trail, "options": options, "waypoints": waypoints, "control": "manual" if chain.manual else "ai",
             "talking": time.time() - voice_seen < 3, "chat": chat[-30:], "trace": drone.recent_trace[-60:], "state": state()}
 
 
@@ -432,6 +492,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(workflows.start(sent, next_request()))
         elif self.path == "/workflows/stop":
             self.reply(workflows.stop())
+        elif self.path == "/waypoints":                 # the page sends the whole list each time it changes
+            waypoints[:] = [[float(p[0]), float(p[1]), min(max(float(p[2]), 2), commands.MAX_ORBIT_M) if len(p) > 2 and p[2] else 0]
+                            for p in sent["points"]][:20]
+            self.reply({"status": "done"})
+        elif self.path == "/waypoints/fly":
+            self.reply(fly_waypoints("now", next_request(), chain.OPERATOR))
         elif self.path == "/stop":
             self.reply(llm_queue.stop("STOP pressed"))
         elif self.path == "/resume":

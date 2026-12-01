@@ -192,10 +192,10 @@ They live at the top of `commands.py` and every flying command checks them befor
 | Limit | Real drone (the default) | With `--sim` |
 |---|---|---|
 | Height | 1.5 to 30 m | same |
-| One move | **15 m** | 2000 m |
-| Distance from home | **90 m** | 2000 m |
+| One move | **100 m** | 2000 m |
+| Distance from home | **200 m** | 2000 m |
 | Speed | 0.5 to 5 m/s | same |
-| Orbit radius | 2 to 20 m | same |
+| Orbit radius | 2 to 40 m | same |
 | Battery to take off | 15% | same |
 
 The real values are the default. The wide ones only apply when the bridge is started with `--sim`, and the bridge refuses `--sim` if it is connected to a real drone.

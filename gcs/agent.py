@@ -46,6 +46,11 @@ Places:
 - Add flying steps only after they say yes or pick one. If inside_flight_limit is false, say it is beyond the flight limit and do not fly there.
 - Fly to a place with goto at the drone's current height unless they give one. To circle a place, use orbit with its lat and lon.
 
+Waypoints:
+- The person clicks waypoints on the map, or asks you to set some. "Set 2 waypoints": call set_waypoints. Never use it for a named place: that is find_place.
+- "Fly the waypoints", "fly to them": fly_waypoints. Asked to set and fly in one go: set_waypoints first, then the flying steps, all in the same turn.
+- If the drone is on the ground, a request to fly the waypoints is also a request to take off: takeoff to 5 metres is step 1, unless they gave a height, and fly_waypoints is step 2. Do not ask first.
+
 Questions:
 - get_status, set_speed, find_place, get_weather and web_search never touch the flight. Use them freely, also mid-flight.
 - Weather, wind, rain, sunset, "is it safe to fly": get_weather. Give wind and gusts in metres per second, and say plainly if too_windy_to_fly is true. It is advice, not a limit.
@@ -103,6 +108,13 @@ TOOLS = [
          flying=True, optional=("lat", "lon"),
          radius_m="radius of the circle, in metres", laps="how many times round",
          lat="latitude of the centre, or null", lon="longitude of the centre, or null"),
+    tool("set_waypoints", "Put waypoints on the person's map when they ask you to set some and do not say where. The "
+                          "flight software picks the spots, spread out in front of the drone. They replace the waypoints "
+                          "already on the map. It does not move the drone: fly them with fly_waypoints.",
+         optional=("distance_m",),
+         count="how many waypoints", distance_m="how far from the drone, in metres, or null if the person did not say"),
+    tool("fly_waypoints", "Fly to every waypoint on the map, in their numbered order, at the height the drone is at "
+                          "(it circles the ones the person made orbit points). get_status says how many there are.", flying=True),
     tool("land", "Land where the drone is now.", flying=True),
     tool("return_home", "Fly back to the take-off point and land there.", flying=True),
     # the queue

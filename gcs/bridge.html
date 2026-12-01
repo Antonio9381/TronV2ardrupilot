@@ -169,6 +169,28 @@
   .ag-step__text b { font-size: 14.5px; font-weight: 500; color: var(--ink-2); overflow-wrap: anywhere; }
   /* the places, as TRON Fly lists them: number, name, how far */
   #options:empty { display: none; }
+  .ways { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hair); }
+  .ways[hidden] { display: none; }
+  .ways__buttons { display: flex; gap: 8px; }
+  .ways button { padding: 7px 14px; border: 0; border-radius: 999px; font: 600 13px/1 inherit; cursor: pointer; background: rgba(120, 130, 150, 0.16); color: inherit; }
+  .ways button.is-go { background: #4c7de6; color: #fff; }
+  #ways-tool[aria-pressed="true"] { background: #4c7de6; color: #fff; }
+  .is-placing .maplibregl-canvas { cursor: crosshair; }
+  .mk-way.is-orbit { background: #fff; color: #2f5fd0; box-shadow: 0 2px 10px rgba(76, 125, 230, 0.5), inset 0 0 0 3px #4c7de6; }
+  .mk-way__r { position: absolute; top: 31px; left: 50%; transform: translateX(-50%); padding: 2px 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.94);
+               color: #17223a; font: 600 11px/1.3 var(--font-ui, inherit); white-space: nowrap; }
+  .way-menu { position: absolute; bottom: 36px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 2px; min-width: 150px; padding: 6px;
+              border-radius: 14px; background: #fff; color: #17223a; box-shadow: 0 8px 28px rgba(10, 20, 40, 0.28); font: 500 13.5px/1 var(--font-ui, inherit); cursor: default; }
+  .way-menu { white-space: nowrap; z-index: 9; }
+  .mk-way:has(.way-menu) { z-index: 9; }
+  .way-menu input { background: #fff; color: #17223a; }
+  .way-menu button { padding: 9px 10px; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .way-menu button:hover { background: #eef2fb; }
+  .way-menu button.is-delete { color: #d0342c; }
+  .way-menu label { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; }
+  .way-menu input { width: 56px; padding: 5px 6px; border: 1px solid #cfd6e4; border-radius: 7px; font: inherit; text-align: right; }
+  .mk-way { position: relative; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #4c7de6; color: #fff; font: 700 13px/1 var(--font-display);
+            box-shadow: 0 2px 10px rgba(76, 125, 230, 0.5), inset 0 0 0 2px #fff; cursor: pointer; }
   #options { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hair); }
   .ag-found__list { list-style: none; margin: 8px -8px 0; padding: 0; display: grid; gap: 2px; }
   .ag-found__list button { display: grid; grid-template-columns: 22px 1fr auto; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 6px 8px;
@@ -186,7 +208,7 @@
   .tool-hint.is-on { display: flex; animation: rise 0.2s ease-out; }
 
   /* ---- the flight buttons: a frosted capsule on the right, the red Stop on top (TRON Fly's control rail) ---- */
-  .rail { position: absolute; right: var(--gut); top: 50%; transform: translateY(-58%); z-index: 3; display: grid; gap: 12px; padding: 12px 9px; border-radius: 999px;
+  .rail { position: absolute; right: var(--gut); top: 50%; transform: translateY(-62%); z-index: 3; display: grid; gap: 7px; padding: 10px 9px; border-radius: 999px;
           background: linear-gradient(180deg, rgba(234, 245, 253, 0.94), rgba(246, 247, 250, 0.94) 38%, rgba(244, 245, 248, 0.94));
           -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
           box-shadow: 0 14px 34px rgba(28, 44, 80, 0.14), 0 2px 6px rgba(28, 44, 80, 0.06), inset 0 0 0 1px rgba(255, 255, 255, 0.85); }
@@ -442,6 +464,11 @@
           </div>
           <div id="queue"></div>
           <div id="options"></div>
+          <!-- waypoints: click the map to add one, click its pin to take it off -->
+          <div class="ways" id="ways" hidden>
+            <span class="eyebrow" id="ways-count">Waypoints</span>
+            <span class="ways__buttons"><button id="ways-clear" type="button">Clear</button><button id="ways-fly" type="button" class="is-go">Fly them</button></span>
+          </div>
         </aside>
       </div>
 
@@ -458,6 +485,9 @@
         </button>
         <button class="rail__btn" data-command="return_home" data-tip="Return home" aria-label="Return home">
           <svg class="i" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 11.5 12 4l8.5 7.5M6 9.6V20h12V9.6M16.6 5.6v2.6"/><rect x="10.2" y="14.6" width="3.6" height="5.4" rx=".5" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button class="rail__btn" id="ways-tool" data-tip="Waypoints: click the map" aria-label="Waypoints: click the map to add points" aria-pressed="false">
+          <svg class="i" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-10.4a6.5 6.5 0 0 1 13 0C18.5 15.4 12 21 12 21Z"/><circle cx="12" cy="10.5" r="2.3"/></svg>
         </button>
         <button class="rail__btn" id="resume" data-tip="Resume plan" aria-label="Resume plan">
           <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.8v12.4a1 1 0 0 0 1.5.86l10-6.2a1 1 0 0 0 0-1.72l-10-6.2a1 1 0 0 0-1.5.86Z" fill="currentColor"/></svg>
@@ -664,7 +694,8 @@ async function refresh() {
       lastMode = s.mode;
     } else showMode("No telemetry", "wait");
     // the plan card is only on screen when there is something in it
-    $("plan-card").hidden = !(s.running || s.waiting.length || s.paused || s.options.length);
+    $("plan-card").hidden = !(s.running || s.waiting.length || s.paused || s.options.length || s.waypoints.length);
+    showWaypoints(s.waypoints);
     const now = s.running ? plain(s.running) : { what: s.paused ? "Paused" : "Hovering", detail: s.paused ? "say resume, or give a new command" : "" };
     $("now-label").textContent = s.running ? "Now" : "Plan";
     $("now-dot").className = "now__dot" + (s.running ? "" : s.paused ? " is-paused" : " is-idle");
@@ -888,7 +919,7 @@ function plain(text) {
   if (name === "return_home") step = { what: "Return home", detail: "and land" };
   if (name === "hold") step = { what: "Hold", detail: "" };
   if (name === "check_in") step = { what: "Check in", detail: "" };
-  if (name === "goto") step = { what: "Fly to point", detail: "at " + m(n("alt_m")) };
+  if (name === "goto") step = { what: "Fly to point", detail: v.alt_m == null ? "" : "at " + m(n("alt_m")) };
   if (name === "orbit") step = { what: "Orbit", detail: m(n("radius_m")) + " radius, " + n("laps") + (n("laps") === 1 ? " lap" : " laps") };
   if (name === "turn") {
     const left = v.direction ? v.direction === "left" : Number(v.degrees) < 0;
@@ -971,6 +1002,58 @@ function showMap(s) {
     map.fitBounds(box, { padding: wide ? { top: 180, bottom: 220, left: 450, right: 170 } : { top: 140, bottom: 200, left: 40, right: 40 }, maxZoom: 17 });
   }
 }
+
+// ---- waypoints ----
+// The pin button on the right switches the tool on. Then a click on the map adds a waypoint, and a double click on a
+// waypoint offers to delete it or make it an orbit point. "Fly them" flies them in order. The bridge keeps the list
+// ([lat, lon, orbit radius], radius 0 = just fly there), so Tron knows it too.
+let wayPins = [], ways = [], shownWays = "", placing = false, placeTimer = 0;
+const sendWays = points => post("/waypoints", { points });
+function wayMenu(pin, i) {
+  document.querySelectorAll(".way-menu").forEach(m => m.remove());
+  const [lat, lon, radius] = ways[i], menu = el("way-menu", "");
+  const item = (text, act, className = "") => { const b = document.createElement("button"); b.type = "button"; b.textContent = text; b.className = className;
+                                                b.onclick = e => { e.stopPropagation(); act(); }; menu.appendChild(b); };
+  if (radius) {
+    const row = el("", `<label>Radius, m <input type="number" min="2" max="40" step="1" value="${radius}"></label>`).firstChild;
+    row.querySelector("input").onchange = e => sendWays(ways.map((w, j) => j === i ? [lat, lon, Number(e.target.value) || 10] : w));
+    menu.appendChild(row);
+    item("Back to a fly-to point", () => sendWays(ways.map((w, j) => j === i ? [lat, lon, 0] : w)));
+  } else item("Make it an orbit point", () => sendWays(ways.map((w, j) => j === i ? [lat, lon, 10] : w)));
+  item("Delete", () => sendWays(ways.filter((_, j) => j !== i)), "is-delete");
+  for (const kind of ["click", "dblclick", "mousedown", "touchstart"]) menu.addEventListener(kind, e => e.stopPropagation());
+  pin.appendChild(menu);
+}
+function showWaypoints(points) {
+  const key = JSON.stringify(points);
+  $("ways").hidden = !points.length;
+  if (key === shownWays) return;
+  shownWays = key;
+  ways = points;
+  wayPins.forEach(p => p.remove());
+  wayPins = points.map((p, i) => {
+    const pin = el("mk-way" + (p[2] ? " is-orbit" : ""), (i + 1) + (p[2] ? `<span class="mk-way__r">orbit ${p[2]} m</span>` : ""));
+    pin.title = "Double click for delete or orbit";
+    pin.onclick = e => e.stopPropagation();                       // a click on a pin is not a click on the map
+    pin.ondblclick = e => { e.stopPropagation(); wayMenu(pin, i); };
+    return new maplibregl.Marker({ element: pin }).setLngLat([p[1], p[0]]).addTo(map);
+  });
+  $("ways-count").textContent = points.length + (points.length === 1 ? " waypoint" : " waypoints");
+}
+$("ways-tool").onclick = () => {
+  placing = !placing;
+  $("ways-tool").setAttribute("aria-pressed", placing);
+  $("map-wrap").classList.toggle("is-placing", placing);
+};
+map.on("click", e => {
+  if (document.querySelector(".way-menu")) return document.querySelectorAll(".way-menu").forEach(m => m.remove());   // first click shuts the menu
+  if (!placing) return;
+  clearTimeout(placeTimer);                               // wait a moment: a double click (zoom) must not add two waypoints
+  placeTimer = setTimeout(() => sendWays([...ways, [e.lngLat.lat, e.lngLat.lng, 0]]), 260);
+});
+map.on("dblclick", () => clearTimeout(placeTimer));
+$("ways-clear").onclick = () => sendWays([]);
+$("ways-fly").onclick = () => post("/waypoints/fly");
 
 // Picking a place on the screen is the same as saying it: it goes to whichever Tron you are using.
 function choose(o) {
@@ -1233,7 +1316,7 @@ refresh();
 <script type="module">
 import { Conversation } from "https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.27.0/+esm";
 
-const TOOLS = ["takeoff", "move", "turn", "goto", "orbit", "land", "return_home", "check_in",
+const TOOLS = ["takeoff", "move", "turn", "goto", "orbit", "set_waypoints", "fly_waypoints", "land", "return_home", "check_in",
                "hold", "resume_plan", "clear_plan", "get_status", "set_speed", "find_place", "get_weather", "web_search"];
 let talk = null;                      // the conversation, while one is going
 
@@ -1330,7 +1413,7 @@ async function connect() {
     // Flying steps carry a number: "step" 1 is the first thing the person asked for, 2 the second, and so on.
     // Tron often fires all the steps of a request in the same instant, and they can arrive in any order. So the
     // page waits a moment for the rest, sorts them by their number, and hands them to the bridge in that order.
-    const FLYING = ["takeoff", "move", "turn", "goto", "orbit", "land", "return_home"];
+    const FLYING = ["takeoff", "move", "turn", "goto", "orbit", "fly_waypoints", "land", "return_home"];
     let batch = [], batchTimer = null;
     const sendBatch = () => {
       const steps = batch.sort((a, b) => a.step - b.step || a.arrived - b.arrived);

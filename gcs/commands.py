@@ -27,10 +27,11 @@ MIN_ALT_M = 1.5           # never fly lower than this (landing is the only way d
 # The real drone's limits are the normal ones. The wide simulator limits only apply when the bridge is started
 # with --sim, and the bridge refuses --sim if what it is connected to is not a simulator.
 SIMULATOR = "--sim" in sys.argv
-MAX_MOVE_M = 2000 if SIMULATOR else 15          # the biggest single "move"
-MAX_FROM_HOME_M = 2000 if SIMULATOR else 90     # never further than this from the take-off point (the drone's own fence is 100 m)
+MAX_MOVE_M = 2000 if SIMULATOR else 100         # the biggest single "move"
+MAX_FROM_HOME_M = 2000 if SIMULATOR else 200    # never further than this from the take-off point. The drone's own fence
+                                                # (FENCE_RADIUS) must be wider than this, or it trips first: preflight.py checks
 MAX_SPEED_MS = 5        # the fastest move and goto may fly
-MAX_ORBIT_M = 20        # the biggest orbit radius
+MAX_ORBIT_M = 40        # the biggest orbit radius
 MIN_BATTERY_PCT = 15    # no take-off below this
 WINDY_MS = 8            # gusts above this are too strong for a drone this size (advice only: nothing is blocked)
 
@@ -210,8 +211,9 @@ def turn(degrees, direction=None):
     problem = wait_to_arrive(remaining, close_enough=3, unit="degrees", timeout=degrees / TURN_RATE_DEG_S + 20)
     return problem or done(f"turned {degrees:g} degrees {'right' if way > 0 else 'left'}, facing {position()[3]:.0f} degrees")
 
-def goto(lat, lon, alt_m):
-    """Fly to a GPS point at a height above the take-off point."""
+def goto(lat, lon, alt_m=None):
+    """Fly to a GPS point at a height above the take-off point. Without a height it stays at the height it is at."""
+    alt_m = altitude() if alt_m is None else alt_m
     return pilot_has_control() or outside_limits(lat, lon, alt_m) or fly_and_wait(lat, lon, alt_m)
 
 
@@ -261,7 +263,8 @@ def orbit(radius_m, laps=1, lat=None, lon=None):
         return result
 
     # 2. fly the circle
-    speed = min(1.5, radius_m / 2)                  # metres per second around the circle
+    # metres per second around the circle: slow on a small one, up to 4 on a big one (a 40 m lap takes about a minute)
+    speed = min(radius_m / 2, max(1.5, radius_m / 8), 4)
     to_go = 360 * laps                              # degrees still to travel
     start = time.time()
     last_angle = None
